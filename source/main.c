@@ -529,6 +529,12 @@ static void draw_settings(bool touched, bool holding, bool released,
 	}
 }
 
+/* 阻塞网络操作前调用:立即画一帧,把"正在做什么"刷到状态条上 */
+/* 【换 P 时别退回列表页】置位后 busy_frame 只画一句提示,不画视频列表。
+ * 在播放中换 P,视觉上应该是「同一部片子换一集」,而闪回一整屏列表
+ * 会让人以为已经退出播放了 —— 何况一两秒后又跳回播放器,更乱。 */
+static bool s_busy_minimal = false;
+
 static int fav_folders_job(void *unused) {
 	(void)unused;
 	return bili_fav_folders(s_fav_folders, MAX_FAV_FOLDERS, &s_fav_nfolders);
@@ -594,11 +600,7 @@ static void do_search(void) {
 	}
 }
 
-/* 阻塞网络操作前调用:立即画一帧,把"正在做什么"刷到状态条上 */
-/* 【换 P 时别退回列表页】置位后 busy_frame 只画一句提示,不画视频列表。
- * 在播放中换 P,视觉上应该是「同一部片子换一集」,而闪回一整屏列表
- * 会让人以为已经退出播放了 —— 何况一两秒后又跳回播放器,更乱。 */
-static bool s_busy_minimal = false;
+
 
 /* ---------- 把阻塞的网络调用挪出主线程 ----------
  * 取列表、查分P、解析播放地址都是同步 HTTP,实测每次 0.8~1.1 秒。
