@@ -56,9 +56,19 @@ int bili_popular(int page, BiliVideo *out, int max, int *count);
 /* 首页推荐(登录后个性化) */
 int bili_recommend(int page, BiliVideo *out, int max, int *count);
 
-/* 历史记录 / 默认收藏夹(均需登录) */
+/* 历史记录 / 收藏夹(均需登录) */
 int bili_history(int page, BiliVideo *out, int max, int *count);
 int bili_fav(int page, BiliVideo *out, int max, int *count);
+
+typedef struct {
+	int64_t id;         /* media_id */
+	char    title[64];  /* 收藏夹标题 */
+	int     count;      /* 视频数量 media_count */
+} BiliFavFolder;
+
+int bili_fav_folders(BiliFavFolder *out, int max, int *count);
+int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
+                  int *count, bool *has_more);
 
 /* 视频搜索(需要 WBI 签名) */
 int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *count);

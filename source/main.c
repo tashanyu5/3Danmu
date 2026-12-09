@@ -73,6 +73,15 @@ static ListMode s_mode = MODE_RECOMMEND;   /* 默认进推荐(和官方 App 一�
 static int s_hl_mode = -1;        /* 高亮覆盖:点击后立刻亮新的(-1=跟随 s_mode) */
 static char s_keyword[128] = {0};
 static char s_status[192] = "";
+
+#define MAX_FAV_FOLDERS 32
+static BiliFavFolder s_fav_folders[MAX_FAV_FOLDERS];
+static int     s_fav_nfolders = 0;
+static int64_t s_fav_media_id = 0;
+static char    s_fav_title[64] = "";
+static bool    s_fav_has_more = true;
+static bool    s_in_fav_pick = false;
+static int     s_fav_pick_sel = 0;
 /* 名字以数字开头,所以宏名不能叫 3DANMU_VERSION(C 标识符不许数字打头) */
 #define APP_VERSION "1.2.0"
 
@@ -145,7 +154,7 @@ static int list_fetch_job(void *unused) {
 	case MODE_SEARCH:  return bili_search(s_keyword, s_page, s_stage, MAX_LIST, &s_stage_n);
 	case MODE_RECOMMEND: return bili_recommend(s_page, s_stage, MAX_LIST, &s_stage_n);
 	case MODE_HISTORY: return bili_history(s_page, s_stage, MAX_LIST, &s_stage_n);
-	case MODE_FAV:     return bili_fav(s_page, s_stage, MAX_LIST, &s_stage_n);
+	case MODE_FAV:     return bili_fav_list(s_fav_media_id, s_page, s_stage, MAX_LIST, &s_stage_n, &s_fav_has_more);
 	default:           return bili_popular(s_page, s_stage, MAX_LIST, &s_stage_n);
 	}
 }
@@ -221,6 +230,8 @@ static void load_list(void) {
 	if (r == 0) {
 		memcpy(s_list, s_stage, sizeof(s_list));
 		s_count = s_stage_n;
+		if (s_mode == MODE_FAV && !s_fav_has_more)
+			s_page_end = s_page;
 	}
 	if (r == 0 || !s_job_cancelled) {
 		/* 取消时连滚动位置一起留着 —— 那才叫"当无事发生" */
@@ -357,7 +368,8 @@ static void draw_list(void) {
 		snprintf(title, sizeof(title), "历史记录  P%d", s_page);
 		break;
 	case MODE_FAV:
-		snprintf(title, sizeof(title), "默认收藏夹  P%d", s_page);
+		snprintf(title, sizeof(title), "收藏: %s  P%d",
+		         s_fav_title[0] ? s_fav_title : "默认收藏夹", s_page);
 		break;
 	default:
 		snprintf(title, sizeof(title), "热门  P%d", s_page);
@@ -394,7 +406,9 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 		} else {
 			/* 空闲时兼作按键说明(别再单画一行,会和条重叠——踩过) */
 			ui_text_z(18, 210, 0.55f, UI_SHARP, UI_COL_DIM,
-			          s_count ? "A播放 Y搜索 ZL/ZR换频道 L/R翻页"
+			          s_count ? (s_mode == MODE_FAV
+			                     ? "A播放 B切换收藏夹 Y搜索 L/R翻页"
+			                     : "A播放 Y搜索 ZL/ZR换频道 L/R翻页")
 			                  : "等待加载(A 重试)");
 		}
 	}
@@ -420,7 +434,8 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 		act->hist = true;
 		s_hl_mode = MODE_HISTORY;
 	}
-	if (ui_button(165, 80, 145, 40, "收藏",
+	if (ui_button(165, 80, 145, 40,
+	              s_mode == MODE_FAV ? "切换收藏夹" : "收藏",
 	              hl == MODE_FAV ? UI_COL_ACCENT : UI_COL_SEL,
 	              touched, tx, ty)) {
 		act->fav = true;
@@ -512,6 +527,59 @@ static void draw_settings(bool touched, bool holding, bool released,
 		break;
 	default: break;
 	}
+}
+
+static int fav_folders_job(void *unused) {
+	(void)unused;
+	return bili_fav_folders(s_fav_folders, MAX_FAV_FOLDERS, &s_fav_nfolders);
+}
+
+static void enter_fav_picker(void) {
+	s_busy_minimal = false;
+	busy_frame("加载收藏夹中");
+	thumb_stop();
+	int r = run_bg(fav_folders_job, NULL, "加载收藏夹中");
+	if (r != 0 && s_job_cancelled) {
+		set_status("", "fav folders cancelled");
+		s_busy[0] = 0;
+		s_hl_mode = -1;
+		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		return;
+	}
+	if (r != 0 || s_fav_nfolders <= 0) {
+		snprintf(s_busy, sizeof(s_busy),
+		         r != 0 ? "收藏夹加载失败:%s" : "暂无可用收藏夹",
+		         bili_last_error());
+		s_hl_mode = -1;
+		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		return;
+	}
+	s_busy[0] = 0;
+	s_fav_pick_sel = 0;
+	for (int i = 0; i < s_fav_nfolders; i++) {
+		if (s_fav_folders[i].id == s_fav_media_id) {
+			s_fav_pick_sel = i;
+			break;
+		}
+	}
+	s_in_fav_pick = true;
+	ui_list_reset();
+	ui_list_set_focus(s_fav_pick_sel, s_fav_nfolders);
+	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+}
+
+static int draw_fav_picker(bool touched, bool holding, bool released,
+                           float tx, float ty) {
+	UiRow rows[MAX_FAV_FOLDERS];
+	char cntbuf[MAX_FAV_FOLDERS][24];
+	for (int i = 0; i < s_fav_nfolders; i++) {
+		snprintf(cntbuf[i], sizeof(cntbuf[i]), "%d个视频", s_fav_folders[i].count);
+		rows[i] = (UiRow){ s_fav_folders[i].title, cntbuf[i], NULL };
+	}
+	draw_list();
+	if (ui_console_active()) return -1;
+	return ui_list_draw("选择收藏夹", rows, s_fav_nfolders,
+	                    touched, holding, released, tx, ty);
 }
 
 static void do_search(void) {
@@ -909,20 +977,71 @@ int main(void) {
 		 * 方向键/摇杆一律不接管 —— 它们在列表页是选视频用的,
 		 * 让同一个键在两个场景做不同的事只会误触 */
 
+		if ((kDown & KEY_START) &&
+		    !(hidKeysHeld() & KEY_SELECT)) /* START+SELECT 是强制软解组合键 */
+			break;
+		if (s_in_fav_pick) {
+			if (net_is_shutting_down() || aptShouldClose()) {
+				net_shutdown_begin();
+				break;
+			}
+			if (kDown & KEY_B) {
+				s_in_fav_pick = false;
+				s_hl_mode = -1;
+				continue;
+			}
+			if (!ui_console_active() && s_fav_nfolders > 0) {
+				if (kDown & KEY_DOWN) {
+					s_fav_pick_sel = (s_fav_pick_sel + 1) % s_fav_nfolders;
+					ui_list_set_focus(s_fav_pick_sel, s_fav_nfolders);
+				}
+				if (kDown & KEY_UP) {
+					s_fav_pick_sel = (s_fav_pick_sel - 1 + s_fav_nfolders) % s_fav_nfolders;
+					ui_list_set_focus(s_fav_pick_sel, s_fav_nfolders);
+				}
+			}
+			bool held_t = (hidKeysHeld() & KEY_TOUCH) != 0;
+			bool up_t = (hidKeysUp() & KEY_TOUCH) != 0;
+			touchPosition tps = { 0, 0 };
+			if (held_t) hidTouchRead(&tps);
+			int hit = draw_fav_picker(touched, held_t, up_t, tps.px, tps.py);
+			if (ui_console_active()) {
+				if (ui_draw_log(touched, held_t, tps.px, tps.py)) {
+					s_debug_ui = false;
+					ui_bottom_debug(false);
+				}
+			}
+			ui_end();
+			int pick = -1;
+			if (hit >= 0 && hit < s_fav_nfolders) pick = hit;
+			else if ((kDown & KEY_A) && !ui_console_active() &&
+			         s_fav_pick_sel >= 0 && s_fav_pick_sel < s_fav_nfolders)
+				pick = s_fav_pick_sel;
+			if (pick >= 0) {
+				s_fav_media_id = s_fav_folders[pick].id;
+				snprintf(s_fav_title, sizeof(s_fav_title), "%s",
+				         s_fav_folders[pick].title);
+				s_in_fav_pick = false;
+				s_mode = MODE_FAV;
+				s_hl_mode = -1;
+				s_page = 1;
+				load_list();
+			}
+			continue;
+		}
 		if (kDown & KEY_B) {
 			if (s_in_settings) {
 				s_in_settings = false;
+			} else if (s_mode == MODE_FAV) {
+				enter_fav_picker();
 			} else if (s_mode != MODE_RECOMMEND) {
-				/* 从搜索/热门/历史/收藏(含失败)返回默认的推荐页 */
+				/* 从搜索/热门/历史(含失败)返回默认的推荐页 */
 				s_mode = MODE_RECOMMEND;
 				s_hl_mode = -1;
 				s_page = 1;
 				load_list();
 			}
 		}
-		if ((kDown & KEY_START) &&
-		    !(hidKeysHeld() & KEY_SELECT)) /* START+SELECT 是强制软解组合键 */
-			break;
 		if (!ui_console_active())
 		{	/* 选择与滚动。
 			 * 十字键:单击移一行(目标缓动滑入);按住超过 300ms 进入
@@ -1075,11 +1194,14 @@ int main(void) {
 			s_hl_mode = -1;
 			if (s_mode != MODE_RECOMMEND) { s_mode = MODE_RECOMMEND; s_page = 1; load_list(); }
 		}
-		if (act.hist || act.fav) {
-			s_mode = act.hist ? MODE_HISTORY : MODE_FAV;
+		if (act.hist) {
+			s_mode = MODE_HISTORY;
 			s_page = 1;
 			load_list();
 			s_hl_mode = -1;
+		}
+		if (act.fav) {
+			enter_fav_picker();
 		}
 	}
 

@@ -128,6 +128,7 @@ typedef struct {
 } UiRow;
 
 void ui_list_reset(void);      /* 进入页面时调一次:清滚动和高亮 */
+void ui_list_set_focus(int idx, int n); /* 按键移动高亮并自动滚动到可见区 */
 /* 画一页设置列表。返回被点中的行下标,-1 = 没点中。
  * 内部会调 ui_begin_bottom(),调用方不要重复调。 */
 int  ui_list_draw(const char *title, const UiRow *rows, int n,

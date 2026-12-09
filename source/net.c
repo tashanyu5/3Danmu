@@ -856,11 +856,20 @@ static long ns_read_inner(NetStream *s, void *buf, size_t n) {
 	if (!s->open) return -1;
 	u32 got = 0;
 	Result rc = httpcDownloadData(&s->ctx, (u8 *)buf, (u32)n, &got);
-	if (rc == (Result)HTTPC_RESULTCODE_DOWNLOADPENDING || R_SUCCEEDED(rc)) {
+	if (got > 0) {
 		s->pos += got;
-		if (got == 0 && R_SUCCEEDED(rc))
-			return 0; /* EOF */
 		return (long)got;
+	}
+	if (rc == (Result)HTTPC_RESULTCODE_DOWNLOADPENDING || R_SUCCEEDED(rc)) {
+		if (R_SUCCEEDED(rc))
+			return 0; /* EOF */
+		return 0;
+	}
+	/* 实时转码流(无 Content-Length,s->size == 0)不支持 Range 断点续传;
+	 * 若已正常读过数据(s->pos > 0),对端关闭即视作自然播放结束 */
+	if (s->size == 0 && s->pos > 0) {
+		printf("live stream closed @%lu, treat as EOF\n", (unsigned long)s->pos);
+		return 0;
 	}
 	/* 连接断了:按当前位置重连一次 */
 	printf("stream drop, reconnect @%lu\n", (unsigned long)s->pos);

@@ -533,37 +533,65 @@ int bili_history(int page, BiliVideo *out, int max, int *count) {
 	return (n >= 0) ? 0 : -1;
 }
 
-/* 收藏夹(默认收藏夹,需登录)。两步:查默认夹 id → 拉内容 */
+/* 收藏夹(需登录):支持列出全部自建收藏夹与按 media_id 拉取视频 */
 static int64_t s_fav_fid = 0;
 static bool s_sub_is_ai = false;
-int bili_fav(int page, BiliVideo *out, int max, int *count) {
+
+int bili_fav_folders(BiliFavFolder *out, int max, int *count) {
 	*count = 0;
 	if (!s_mid && fetch_nav() != 0) return -1;
-	if (!s_mid) return -1;
+	if (!s_mid) {
+		snprintf(s_last_err, sizeof(s_last_err), "Cookie 已失效(mid=0)");
+		return -1;
+	}
 	char midstr[24], url[224];
 	i64_to_str(s_mid, midstr);
-	if (!s_fav_fid) {
-		snprintf(url, sizeof(url),
-		         RELAY_BASE "/api/x/v3/fav/folder/created/list-all?up_mid=%s",
-		         midstr);
-		char *body = NULL;
-		Json *j = api_get(url, &body);
-		if (!j) return -1;
-		int arr = json_find(j, -1, "data.list");
-		if (json_arr_len(j, arr) > 0)
-			json_get_int(j, json_arr_at(j, arr, 0), "id", &s_fav_fid);
-		json_free(j);
-		free(body);
-		if (!s_fav_fid) return -1;
+	snprintf(url, sizeof(url),
+	         RELAY_BASE "/api/x/v3/fav/folder/created/list-all?up_mid=%s",
+	         midstr);
+	char *body = NULL;
+	Json *j = api_get(url, &body);
+	if (!j) return -1;
+	int arr = json_find(j, -1, "data.list");
+	int n = json_arr_len(j, arr);
+	for (int i = 0; i < n && *count < max; i++) {
+		int el = json_arr_at(j, arr, i);
+		BiliFavFolder *f = &out[*count];
+		memset(f, 0, sizeof(*f));
+		int64_t id = 0, mc = 0;
+		json_get_int(j, el, "id", &id);
+		json_get_str(j, el, "title", f->title, sizeof(f->title));
+		json_get_int(j, el, "media_count", &mc);
+		f->id = id;
+		f->count = (int)mc;
+		if (f->id > 0 && f->title[0]) (*count)++;
 	}
-	char fidstr[24];
-	i64_to_str(s_fav_fid, fidstr);
+	json_free(j);
+	free(body);
+	return 0;
+}
+
+int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
+                  int *count, bool *has_more) {
+	*count = 0;
+	if (has_more) *has_more = false;
+	if (media_id <= 0) {
+		snprintf(s_last_err, sizeof(s_last_err), "未选择收藏夹");
+		return -1;
+	}
+	char fidstr[24], url[256];
+	i64_to_str(media_id, fidstr);
 	snprintf(url, sizeof(url),
 	         RELAY_BASE "/api/x/v3/fav/resource/list?"
 	         "media_id=%s&pn=%d&ps=20&platform=web", fidstr, page);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
+	if (has_more) {
+		char hm[8] = {0};
+		if (json_get_str(j, -1, "data.has_more", hm, sizeof(hm)))
+			*has_more = (!strcmp(hm, "true") || !strcmp(hm, "1"));
+	}
 	int arr = json_find(j, -1, "data.medias");
 	int n = json_arr_len(j, arr);
 	for (int i = 0; i < n && *count < max; i++) {
@@ -590,6 +618,17 @@ int bili_fav(int page, BiliVideo *out, int max, int *count) {
 	json_free(j);
 	free(body);
 	return 0;
+}
+
+int bili_fav(int page, BiliVideo *out, int max, int *count) {
+	*count = 0;
+	if (!s_fav_fid) {
+		BiliFavFolder folders[1];
+		int nf = 0;
+		if (bili_fav_folders(folders, 1, &nf) != 0 || nf == 0) return -1;
+		s_fav_fid = folders[0].id;
+	}
+	return bili_fav_list(s_fav_fid, page, out, max, count, NULL);
 }
 
 int bili_popular(int page, BiliVideo *out, int max, int *count) {

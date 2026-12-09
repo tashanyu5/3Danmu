@@ -738,6 +738,26 @@ void ui_list_reset(void) {
 
 int ui_list_focus(void) { return s_ls_focus; }
 
+void ui_list_set_focus(int idx, int n) {
+	if (n <= 0) { s_ls_focus = -1; s_ls_scroll = 0.0f; return; }
+	if (idx < 0) idx = 0;
+	if (idx >= n) idx = n - 1;
+	s_ls_focus = idx;
+	const float LY = 24.0f;
+	float th = ui_text_height(UI_SHARP);
+	float rowh = th + 12.0f;
+	float hint_y = 240.0f - th - 6.0f;
+	float LH = hint_y - 6.0f - LY;
+	float top = (float)idx * rowh;
+	float bot = top + rowh;
+	if (top < s_ls_scroll) s_ls_scroll = top;
+	if (bot > s_ls_scroll + LH) s_ls_scroll = bot - LH;
+	float maxs = (float)n * rowh - LH;
+	if (maxs < 0) maxs = 0;
+	if (s_ls_scroll < 0) s_ls_scroll = 0;
+	if (s_ls_scroll > maxs) s_ls_scroll = maxs;
+}
+
 int ui_list_draw(const char *title, const UiRow *rows, int n,
                  bool touched, bool holding, bool released,
                  float tx, float ty) {
@@ -800,7 +820,7 @@ int ui_list_draw(const char *title, const UiRow *rows, int n,
 			ui_rect(LX + LW - 2, y, 2, h, UI_COL_WHITE);
 		}
 		float ty2 = y + (h - th) / 2.0f;
-		ui_text(LX + 10, ty2, UI_SHARP, UI_COL_TEXT, rows[i].name);
+		float maxw = LW - 20.0f;
 		/* 动作项(value 为 NULL)右侧什么都不画。
 		 * 原来画一个 "›" —— 字体是子集化过的,那个字形不在里面,
 		 * 渲染出来是个问号。**子集字体里只能用确定收录了的字符**。 */
@@ -808,7 +828,10 @@ int ui_list_draw(const char *title, const UiRow *rows, int n,
 			float vw = ui_text_width(rows[i].value, UI_SHARP);
 			ui_text(LX + LW - 10 - vw, ty2, UI_SHARP, UI_COL_ACCENT,
 			        rows[i].value);
+			maxw -= (vw + 10.0f);
 		}
+		ui_text_clipped(LX + 10, ty2, UI_SHARP, UI_COL_TEXT,
+		                rows[i].name, maxw > 40.0f ? maxw : 40.0f);
 	}
 	ui_unclip();
 

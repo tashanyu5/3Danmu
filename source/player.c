@@ -47,7 +47,7 @@
  * 省下约一半,内存宽裕了 clone 失败丢包也就跟着少了 */
 #define VQ_CAP 48
 #define WORKER_STACK (160 * 1024)
-#define RING_CAP (1536 * 1024)   /* 网络环形缓冲:360P 约 20+ 秒余量 */
+#define RING_CAP (1024 * 1024)   /* 网络环形缓冲:中转流约 24 秒余量,省 512KB 堆 */
 #define DL_STACK (32 * 1024)
 /* seek 重连最多试几次(退避 0.4→2 秒,合计约 9 秒)。
  * 不像断线那样无限重试:用户正等着跳转,连不上就该把控制权还给他,
@@ -457,10 +457,8 @@ static void downloader_main(void *arg) {
 		u32 used = r->wr - r->rd;
 		u32 space = RING_CAP - used;
 		if (space < 4096 || r->eof || r->err) {
-			/* 缓冲满了就不读 socket —— 这正是可疑之处:稳定播放时环形缓冲
-			 * 长期是满的,连接一直闲着,CDN 到点就把它关了。那样的"断线"
-			 * 是我们自己造成的,不是网络有问题。idle_ms 就是用来分辨这个的。 */
-			svcSleepThread(2 * 1000 * 1000LL);
+			/* 缓冲已满:拉长休眠到 20ms,大幅减少 core0 无效唤醒 */
+			svcSleepThread(20 * 1000 * 1000LL);
 			continue;
 		}
 		u32 widx = r->wr % RING_CAP;
@@ -472,6 +470,9 @@ static void downloader_main(void *arg) {
 			__dmb();
 			r->wr += (u32)n;
 			last_read_ms = osGetTime();
+			/* 余量充足(>50%)时主动让出 8ms,避免与解码线程争抢 core0 */
+			if ((r->wr - r->rd) >= RING_CAP / 2)
+				svcSleepThread(8 * 1000 * 1000LL);
 		} else {
 			/* 【判 EOF 要先看位置,再看返回值】
 			 * 原来的判据是「n==0 **且** 已到末尾」。可是拖到片尾时
@@ -482,7 +483,7 @@ static void downloader_main(void *arg) {
 			 * 已经读完了就是读完了,这跟连接出没出错无关。 */
 			u64 wpos = r->base + r->wr;
 			bool true_eof = (r->total && wpos >= r->total) ||
-			                (n == 0 && !r->total);
+			                (!r->total && (n == 0 || (n < 0 && p->dbg_decoded > 0)));
 			if (true_eof) {
 				r->eof = 1;
 			} else {
@@ -2599,7 +2600,7 @@ static int player_play_inner(const char *url, const char *title) {
 		static const int dl_cores[] = { 2, 3, -2 };
 		for (int attempt = 0; attempt < 4 && !dl_th; attempt++) {
 			for (int i = 0; i < 3 && !dl_th; i++)
-				dl_th = threadCreate(downloader_main, p, DL_STACK, 0x2E,
+				dl_th = threadCreate(downloader_main, p, DL_STACK, 0x31,
 				                     dl_cores[i], false);
 			if (!dl_th) svcSleepThread(150000000LL);   /* 150ms */
 		}
