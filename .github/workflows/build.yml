@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 name: Build 3Danmu (Relay)
 
 on:
@@ -61,4 +62,69 @@ jobs:
           path: |
             3danmu.3dsx
             3danmu.cia
+=======
+name: Build 3Danmu (Relay)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & packaging tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            zip unzip curl xz-utils ca-certificates git cmake g++ make pkg-config
+
+      - name: Install makerom & bannertool
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/3DSGuy/Project_CTR.git /tmp/Project_CTR
+          make -C /tmp/Project_CTR/makerom deps
+          make -C /tmp/Project_CTR/makerom -j"$(nproc)"
+          install -m 755 /tmp/Project_CTR/makerom/bin/makerom /usr/local/bin/makerom
+
+          git clone --depth 1 https://github.com/carstene1ns/3ds-bannertool.git /tmp/3ds-bannertool
+          cmake -S /tmp/3ds-bannertool -B /tmp/3ds-bannertool/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/3ds-bannertool/build -j"$(nproc)"
+          install -m 755 /tmp/3ds-bannertool/build/bannertool /usr/local/bin/bannertool
+
+      - name: Cache FFmpeg for 3DS
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: /opt/devkitpro/portlibs/3ds
+          key: ffmpeg-3ds-${{ hashFiles('build-ffmpeg-3ds.sh') }}
+
+      - name: Build FFmpeg for 3DS
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          chmod +x build-ffmpeg-3ds.sh
+          ./build-ffmpeg-3ds.sh
+
+      - name: Build & package (.3dsx / .cia)
+        run: |
+          chmod +x tools/package.sh
+          ./tools/package.sh
+
+      - name: Upload 3dsx / cia & release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3danmu-relay-build
+          path: |
+            3danmu.3dsx
+            3danmu.cia
+>>>>>>> 146f6aba237152c4f4809de48e84b7eddd716f99
             3danmu-*.zip
