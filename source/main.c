@@ -4,7 +4,6 @@
  *   十字键上下   选择视频
  *   A           播放(播放中 A 暂停 / B 退出)
  *   Y           搜索
- *   X           扫码登录 / 注销
  *   L / R       上一页 / 下一页
  *   SELECT      回到热门
  *   START       退出程序
@@ -24,8 +23,6 @@
 #include "settings.h"
 #include "thumb.h"
 #include "subtitle.h"
-#include "tls.h"
-#include "vendor/qrcodegen.h"
 
 #define MAX_LIST 20
 
@@ -73,7 +70,6 @@ static int  s_page = 1;
  * 之后再按 R 不必再发一次注定为空的请求。换频道/换关键词要清零。 */
 static int  s_page_end = 0;
 static ListMode s_mode = MODE_RECOMMEND;   /* 默认进推荐(和官方 App 一致) */
-static int s_pending_mode = -1;   /* 登录界面里点了频道:退出后切过去 */
 static int s_hl_mode = -1;        /* 高亮覆盖:点击后立刻亮新的(-1=跟随 s_mode) */
 static char s_keyword[128] = {0};
 static char s_status[192] = "";
@@ -370,16 +366,16 @@ static void draw_list(void) {
 	ui_text_clipped_z(6, 3, 0.7f, UI_SHARP, UI_COL_WHITE, title, 300);
 	const char *user = bili_username();
 	ui_text_clipped_z(302, 3, 0.7f, UI_SHARP, UI_COL_WHITE,
-	                  user ? user : "未登录", 95);
+	                  user ? user : "中转就绪", 95);
 }
 
 typedef struct {
-	bool login, settings, hist, fav, popular, recommend;
+	bool refresh, settings, hist, fav, popular, recommend;
 } ListActions;
 
 static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act) {
 	ui_begin_bottom();
-	ui_text(10, 4, UI_SHARP, UI_COL_TEXT, bili_logged_in() ? "已登录" : "未登录");
+	ui_text(10, 4, UI_SHARP, UI_COL_TEXT, bili_logged_in() ? "中转已就绪" : "已就绪");
 	if (s_count == 0)
 		ui_text(108, 4, UI_SHARP, UI_COL_ACCENT, "加载失败?按 A 重试");
 	{	/* 底部状态条:在做什么 + 总进度 */
@@ -432,9 +428,9 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 	}
 	if (ui_button(10, 128, 145, 40, "设置", UI_COL_SEL, touched, tx, ty))
 		act->settings = true;
-	if (ui_button(165, 128, 145, 40, bili_logged_in() ? "注销" : "扫码登录",
+	if (ui_button(165, 128, 145, 40, "刷新",
 	              UI_COL_SEL, touched, tx, ty))
-		act->login = true;
+		act->refresh = true;
 }
 
 /* ---------- 设置页 ----------
@@ -530,97 +526,6 @@ static void do_search(void) {
 	}
 }
 
-static void do_login(void) {
-	if (bili_logged_in()) {
-		bili_logout();
-		set_status("已注销", "logged out");
-		return;
-	}
-
-	char qurl[512], qkey[64];
-	if (bili_qr_generate(qurl, sizeof(qurl), qkey, sizeof(qkey)) != 0) {
-		set_status("获取二维码失败", "QR generate failed");
-		return;
-	}
-
-	uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
-	uint8_t tmp[qrcodegen_BUFFER_LEN_MAX];
-	if (!qrcodegen_encodeText(qurl, tmp, qr, qrcodegen_Ecc_MEDIUM,
-	                          1, 10, qrcodegen_Mask_AUTO, true)) {
-		set_status("二维码生成失败", "QR encode failed");
-		return;
-	}
-
-	printf("scan QR to log in, B to cancel\n");
-	s_pending_mode = -1;   /* 清掉上次残留,否则会污染本次结果 */
-	u64 last_poll = 0;
-	while (aptMainLoop()) {
-		/* 一帧只能 scan 一次!scan 两次会把触摸的"按下沿"吃掉
-		 * (第二次 kDown 已经变 0),表现为下屏按钮完全点不动 */
-		hidScanInput();
-		u32 kd = hidKeysDown();
-		if (kd & KEY_B) { set_status("已取消登录", "login cancelled"); return; }
-		touchPosition tp = { 0, 0 };
-		bool touched = (kd & KEY_TOUCH) != 0;
-		if (touched) hidTouchRead(&tp);
-
-		ui_begin();
-		ui_text(96, 8, UI_SHARP, UI_COL_TEXT, "手机 B 站 App 扫码登录");
-		ui_qr(qr, 200, 128, 4);
-		ui_text(104, 222, UI_SHARP, UI_COL_DIM, "B 取消 / 下屏可直接切换频道");
-		/* 下屏就是平时那张主页面(不另做界面):点哪个频道就切哪个,
-		 * 高亮跟着走,登录随之取消 */
-		ListActions act = { 0 };
-		if (!ui_console_active())
-			draw_bottom_list(touched, tp.px, tp.py, &act);
-		ui_end();
-		if (act.popular || act.recommend || act.hist || act.fav) {
-			/* 历史/收藏仍需登录,登录未完成时点它们无意义 → 只接受热门/推荐 */
-			if (act.popular || act.recommend) {
-				s_pending_mode = act.popular ? MODE_POPULAR : MODE_RECOMMEND;
-				set_status("已取消登录", "login cancelled");
-				return;
-			}
-		}
-		if (act.settings) {   /* 设置在登录页点了也当取消 */
-			set_status("已取消登录", "login cancelled");
-			return;
-		}
-
-		u64 now = osGetTime();
-		if (now - last_poll >= 2000) {
-			last_poll = now;
-			int code = -1;
-			if (bili_qr_poll(qkey, &code) == 0) {
-				if (code == 0) {
-					/* code==0 只说明「扫码这一步过了」,不代表 cookie 拿到手了。
-					 * 以前这里无条件报「登录成功」,于是出问题时屏幕说成功、
-					 * 顶栏说未登录 —— 提示本身在骗人,白白多查了一轮 */
-					if (bili_logged_in()) {
-						set_status("登录成功", "login OK");
-					} else {
-						set_status("登录未生效,请重试", "login failed: cookies rejected");
-						printf("qr: code=0 but nav says not logged in\n");
-					}
-					return;
-				}
-				if (code == 86038) {
-					/* 过期,换一张 */
-					if (bili_qr_generate(qurl, sizeof(qurl), qkey, sizeof(qkey)) != 0 ||
-					    !qrcodegen_encodeText(qurl, tmp, qr, qrcodegen_Ecc_MEDIUM,
-					                          1, 10, qrcodegen_Mask_AUTO, true)) {
-						set_status("二维码刷新失败", "QR refresh failed");
-						return;
-					}
-					printf("QR refreshed\n");
-				} else if (code == 86090) {
-					printf("scanned, confirm on phone\n");
-				}
-			}
-		}
-	}
-}
-
 /* 阻塞网络操作前调用:立即画一帧,把"正在做什么"刷到状态条上 */
 /* 【换 P 时别退回列表页】置位后 busy_frame 只画一句提示,不画视频列表。
  * 在播放中换 P,视觉上应该是「同一部片子换一集」,而闪回一整屏列表
@@ -711,15 +616,6 @@ static void busy_frame(const char *msg) {
 	ui_end();
 }
 
-/* 播放器发弹幕时的登录回调:未登录则拉起扫码流程 */
-static bool login_cb(void) {
-	if (!bili_logged_in())
-		do_login();
-	/* 播放器内登录时若在登录页点了频道,这里没人消费会留成陈旧状态,
-	 * 下次点历史/收藏就会莫名跳到那个频道(高亮也就"错位")→ 直接丢弃 */
-	s_pending_mode = -1;
-	return bili_logged_in();
-}
 
 /* 分P 一行的显示文本:"P3  标题"(没标题就只有 "P3") */
 static void page_label(const BiliPage *pg, char *out, size_t n) {
@@ -969,7 +865,6 @@ int main(void) {
 		         (unsigned long)(pp ? probe / 1024 : 0));
 	}
 	ime_init();   /* 加载拼音词库(约 1MB,失败则输入退化为英文) */
-	player_set_login_cb(login_cb);
 	/* 开流阶段沿用列表页那一屏,状态写在状态条上(见 player.h) */
 	player_set_busy_cb(busy_frame);
 
@@ -995,7 +890,7 @@ int main(void) {
 		printf("httpc init failed\n");
 	} else {
 		bili_init();
-		printf("%s\n", bili_logged_in() ? "logged in" : "not logged in (press X)");
+		printf("%s\n", bili_logged_in() ? "relay ready (logged in)" : "relay ready");
 	}
 
 	load_list();
@@ -1098,7 +993,6 @@ int main(void) {
 			load_list();
 		}
 		if (kDown & KEY_Y) do_search();
-		if (kDown & KEY_X) do_login();
 		if (kDown & KEY_A) {
 			if (s_count == 0) {   /* 列表为空(如启动时没网):A = 重试 */
 				printf("retrying...\n");
@@ -1169,14 +1063,8 @@ int main(void) {
 		}
 		ui_end();
 
-		if (act.login) {
-			do_login();
-			if (s_pending_mode >= 0) {
-				s_mode = (ListMode)s_pending_mode;
-				s_pending_mode = -1;
-				s_page = 1;
-				load_list();
-			}
+		if (act.refresh) {
+			load_list();
 		}
 		if (act.settings) { s_in_settings = true; ui_list_reset(); }
 		if (act.popular) {
@@ -1188,20 +1076,10 @@ int main(void) {
 			if (s_mode != MODE_RECOMMEND) { s_mode = MODE_RECOMMEND; s_page = 1; load_list(); }
 		}
 		if (act.hist || act.fav) {
-			ListMode want = act.hist ? MODE_HISTORY : MODE_FAV;
-			if (!bili_logged_in())
-				do_login();          /* 未登录:直接拉起扫码 */
-			if (s_pending_mode >= 0) {           /* 登录界面里改去别的频道 */
-				s_mode = (ListMode)s_pending_mode;
-				s_pending_mode = -1;
-				s_page = 1;
-				load_list();
-			} else if (bili_logged_in()) {       /* 登录成功才切过去 */
-				s_mode = want;
-				s_page = 1;
-				load_list();
-			}
-			s_hl_mode = -1;   /* 结束:高亮回落到真实频道 */
+			s_mode = act.hist ? MODE_HISTORY : MODE_FAV;
+			s_page = 1;
+			load_list();
+			s_hl_mode = -1;
 		}
 	}
 
@@ -1211,10 +1089,6 @@ int main(void) {
 	thumb_exit();
 	ui_trace_sync("exit: net_exit");
 	net_exit();
-	/* 放在 net_exit 之后:tls 只在扫码登录时用,退出时它一定是空闲的,
-	 * 不会像 httpc 那样有请求卡在里面 */
-	ui_trace_sync("exit: tls_exit");
-	tls_exit();
 	ui_trace_sync("exit: ime_exit");
 	ime_exit();
 	ui_trace_sync("exit: ui_exit");

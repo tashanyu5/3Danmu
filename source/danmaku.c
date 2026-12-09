@@ -235,7 +235,7 @@ static void dm_clear_items(void) {
 
 int dm_load(int64_t cid) {
 	dm_clear_items();
-	char url[128], cidstr[24];
+	char url[192], cidstr[24];
 	{	/* i64 → str(newlib 无 %lld) */
 		char tmp[24]; int i = 0, o = 0;
 		uint64_t u = (uint64_t)cid;
@@ -244,7 +244,7 @@ int dm_load(int64_t cid) {
 		cidstr[o] = 0;
 	}
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/v1/dm/list.so?oid=%s", cidstr);
+	         RELAY_BASE "/api/x/v1/dm/list.so?oid=%s", cidstr);
 
 	HttpResponse res;
 	if (net_get(url, &res) != 0) return -1;

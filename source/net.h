@@ -7,6 +7,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define RELAY_BASE "http://123.56.9.80:18080"
+
 typedef struct {
 	char *data;     /* malloc 分配,net_response_free 释放,总是 NUL 结尾 */
 	size_t len;

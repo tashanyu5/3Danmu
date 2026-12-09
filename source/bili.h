@@ -11,7 +11,7 @@ typedef struct {
 	char    title[200];
 	char    author[64];
 	int64_t cid;       /* 0 = 未知(搜索结果需再查 view 接口) */
-	char    pic[192];  /* 封面图 URL(可能为空) */
+	char    pic[224];  /* 封面图 URL(可能为空) */
 	int64_t aid;       /* av 号(发弹幕要用,0 = 未知) */
 	int     duration;  /* 秒,0 = 未知 */
 	int64_t views;     /* -1 = 未知 */
@@ -100,10 +100,5 @@ int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
 /* 取 mp4 直链。qn:16=360P(免登录) 32=480P(需登录) */
 int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url, size_t urllen);
 
-/* 扫码登录 */
-int bili_qr_generate(char *qr_url, size_t un, char *qrcode_key, size_t kn);
-/* 轮询:*code 输出 0=成功(cookie 已保存) 86101=未扫码 86090=已扫码待确认 86038=过期 */
-int bili_qr_poll(const char *qrcode_key, int *code);
-void bili_logout(void);
 
 #endif

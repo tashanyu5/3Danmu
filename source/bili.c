@@ -7,7 +7,6 @@
 #include "net.h"
 #include "ui.h"
 #include "jsonx.h"
-#include "tls.h"
 #include "wbi.h"
 #include "md5.h"
 
@@ -58,66 +57,6 @@ static int parse_duration(const char *s) {
 	if (n == 1) return parts[0];
 	if (n == 2) return parts[0] * 60 + parts[1];
 	return parts[0] * 3600 + parts[1] * 60 + parts[2];
-}
-
-/* 从 URL query 中提取参数值(不解码) */
-/* 从 Set-Cookie 响应头里取一个 cookie 的值。
- * 形如 "SESSDATA=xxx; Path=/; Domain=.bilibili.com; Expires=Wed, 01-Jan-..."
- * 值到第一个 ';' 为止。逗号不能当分隔:Expires 里就有一个,
- * 而 SESSDATA 自己的逗号是 %2C,不会以裸逗号出现。 */
-static bool header_cookie(const char *hdr, const char *name, char *out, size_t outlen) {
-	if (!hdr || !*hdr) return false;
-	size_t nl = strlen(name);
-	for (const char *p = hdr; *p; p++) {
-		bool boundary = (p == hdr) || p[-1] == ';' || p[-1] == ' ' ||
-		                p[-1] == ',' || p[-1] == '\n';
-		if (!boundary) continue;
-		if (strncmp(p, name, nl) || p[nl] != '=') continue;
-		const char *v = p + nl + 1;
-		size_t n = strcspn(v, ";\r\n");
-		if (n >= outlen) n = outlen - 1;
-		memcpy(out, v, n);
-		out[n] = 0;
-		return n > 0;
-	}
-	return false;
-}
-
-/* 只列 query 的**参数名**,不带值 —— 值里可能是有效凭证,不能进日志。
- * 「url 有 166 字节但一个参数都没解析出来」时,光看长度分不清是格式变了
- * 还是解析写错了;把名字列出来一眼就知道 */
-static void query_names(const char *url, char *out, size_t outlen) {
-	size_t o = 0;
-	out[0] = 0;
-	const char *p = strchr(url, '?');
-	p = p ? p + 1 : url;
-	while (p && *p && o + 20 < outlen) {
-		size_t n = strcspn(p, "=&");
-		o += (size_t)snprintf(out + o, outlen - o, "%s%.*s",
-		                      o ? "," : "", (int)n, p);
-		p = strchr(p, '&');
-		if (p) p++;
-	}
-}
-
-static bool query_param(const char *url, const char *name, char *out, size_t outlen) {
-	size_t nl = strlen(name);
-	const char *p = strchr(url, '?');
-	p = p ? p + 1 : url;
-	while (p && *p) {
-		if (!strncmp(p, name, nl) && p[nl] == '=') {
-			const char *v = p + nl + 1;
-			const char *e = strchr(v, '&');
-			size_t n = e ? (size_t)(e - v) : strlen(v);
-			if (n >= outlen) n = outlen - 1;
-			memcpy(out, v, n);
-			out[n] = 0;
-			return true;
-		}
-		p = strchr(p, '&');
-		if (p) p++;
-	}
-	return false;
 }
 
 /* GET url 并解析 JSON,校验 code==0。调用方负责 json_free + free(*body)
@@ -203,7 +142,7 @@ static int fetch_buvid(void) {
 	}
 	if (net_get_cookie("buvid3")) return 0;
 	char *body = NULL;
-	Json *j = api_get("https://api.bilibili.com/x/frontend/finger/spi", &body);
+	Json *j = api_get(RELAY_BASE "/api/x/frontend/finger/spi", &body);
 	if (!j) return -1;
 	char b3[80] = {0}, b4[120] = {0};
 	json_get_str(j, -1, "data.b_3", b3, sizeof(b3));
@@ -350,7 +289,7 @@ static int fetch_buvid_fp(void) {
 
 	HttpResponse res;
 	int r = net_post_json(
-		"https://api.bilibili.com/x/internal/gaia-gateway/ExClimbWuzhi",
+		RELAY_BASE "/api/x/internal/gaia-gateway/ExClimbWuzhi",
 		body, &res);
 	if (r == 0) {
 		/* HTTP 200 **不等于**注册成功:payload 不合规时网关照样回 200,
@@ -374,7 +313,7 @@ static int fetch_buvid_fp(void) {
 /* nav 接口:同时拿 WBI key 和登录态 */
 static int fetch_nav(void) {
 	HttpResponse res;
-	if (net_get("https://api.bilibili.com/x/web-interface/nav", &res) != 0)
+	if (net_get(RELAY_BASE "/api/x/web-interface/nav", &res) != 0)
 		return -1;
 	if (res.status != 200 || !res.data) { net_response_free(&res); return -1; }
 	Json *j = json_parse(res.data, res.len);
@@ -425,15 +364,6 @@ int bili_init(void) {
 bool bili_logged_in(void) { return s_logged_in; }
 const char *bili_username(void) { return s_logged_in ? s_uname : NULL; }
 
-void bili_logout(void) {
-	ui_trace("logout: 用户主动注销,清空 cookie");
-	net_clear_cookies();
-	net_cookies_save_force("logout");   /* 故意清掉,绕开保险 */
-	s_logged_in = false;
-	s_uname[0] = 0;
-	fetch_buvid();
-}
-
 /* ---------- 列表解析 ---------- */
 
 /* 封面 URL 规整:协议相对(//i0.hdslb.com/...)补 https:,http 换 https */
@@ -444,15 +374,21 @@ void bili_logout(void) {
 static void fix_pic_url(char *pic, size_t n) {
 	size_t len = strlen(pic);
 	if (!len) return;
+	const char *rest = NULL;
 	if (pic[0] == '/' && pic[1] == '/') {
-		if (len + 7 > n) return;           /* 放不下就别动 */
-		memmove(pic + 6, pic, len + 1);
-		memcpy(pic, "https:", 6);
+		rest = pic + 2;
+	} else if (!strncmp(pic, "https://", 8)) {
+		rest = pic + 8;
 	} else if (!strncmp(pic, "http://", 7)) {
-		if (len + 2 > n) return;
-		memmove(pic + 8, pic + 7, len - 7 + 1);
-		memcpy(pic, "https://", 8);
+		if (!strncmp(pic, RELAY_BASE "/", sizeof(RELAY_BASE)))
+			return;
+		rest = pic + 7;
 	}
+	if (!rest || !rest[0]) return;
+	char tmp[600];
+	int w = snprintf(tmp, sizeof(tmp), RELAY_BASE "/img/%s", rest);
+	if (w > 0 && (size_t)w < n)
+		memcpy(pic, tmp, (size_t)w + 1);
 }
 
 static void parse_video_item(const Json *j, int el, BiliVideo *v, bool is_search) {
@@ -499,7 +435,7 @@ int bili_comments(int64_t aid, int page, BiliComment *out, int max, int *count) 
 	snprintf(pn, sizeof(pn), "%d", page < 1 ? 1 : page);
 	char url[192];
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/v2/reply?type=1&oid=%s&pn=%s&ps=20&sort=1",
+	         RELAY_BASE "/api/x/v2/reply?type=1&oid=%s&pn=%s&ps=20&sort=1",
 	         oid, pn);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -543,7 +479,7 @@ int bili_recommend(int page, BiliVideo *out, int max, int *count) {
 		return -1;
 	char url[640];
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?%s",
+	         RELAY_BASE "/api/x/web-interface/wbi/index/top/feed/rcmd?%s",
 	         query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -581,7 +517,7 @@ int bili_history(int page, BiliVideo *out, int max, int *count) {
 	*count = 0;
 	char url[192];
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/v2/history?pn=%d&ps=20", page);
+	         RELAY_BASE "/api/x/v2/history?pn=%d&ps=20", page);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -608,7 +544,7 @@ int bili_fav(int page, BiliVideo *out, int max, int *count) {
 	i64_to_str(s_mid, midstr);
 	if (!s_fav_fid) {
 		snprintf(url, sizeof(url),
-		         "https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=%s",
+		         RELAY_BASE "/api/x/v3/fav/folder/created/list-all?up_mid=%s",
 		         midstr);
 		char *body = NULL;
 		Json *j = api_get(url, &body);
@@ -623,7 +559,7 @@ int bili_fav(int page, BiliVideo *out, int max, int *count) {
 	char fidstr[24];
 	i64_to_str(s_fav_fid, fidstr);
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/v3/fav/resource/list?"
+	         RELAY_BASE "/api/x/v3/fav/resource/list?"
 	         "media_id=%s&pn=%d&ps=20&platform=web", fidstr, page);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -660,7 +596,7 @@ int bili_popular(int page, BiliVideo *out, int max, int *count) {
 	*count = 0;
 	char url[256];
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=%d", page);
+	         RELAY_BASE "/api/x/web-interface/popular?ps=20&pn=%d", page);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -729,7 +665,7 @@ static int search_web(const char *keyword, int page, BiliVideo *out, int max,
 		return -1;
 	char url[1800];
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/web-interface/wbi/search/type?%s", query);
+	         RELAY_BASE "/api/x/web-interface/wbi/search/type?%s", query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -791,7 +727,7 @@ int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *cou
 
 	char url[1800];
 	snprintf(url, sizeof(url),
-	         "https://app.bilibili.com/x/v2/search?%s", query);
+	         RELAY_BASE "/app/x/v2/search?%s", query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -891,10 +827,10 @@ static int get_cid_webview(const char *bvid, int64_t *cid, int64_t *aid) {
 	printf("cid query id=%s\n", bvid);
 	if (bvid[0] == 'a' && bvid[1] == 'v')
 		snprintf(url, sizeof(url),
-		         "https://api.bilibili.com/x/web-interface/view?aid=%s", bvid + 2);
+		         RELAY_BASE "/api/x/web-interface/view?aid=%s", bvid + 2);
 	else
 		snprintf(url, sizeof(url),
-		         "https://api.bilibili.com/x/web-interface/view?bvid=%s", bvid);
+		         RELAY_BASE "/api/x/web-interface/view?bvid=%s", bvid);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -910,10 +846,10 @@ static int get_cid_pagelist(const char *bvid, int64_t *cid) {
 	char url[256];
 	if (bvid[0] == 'a' && bvid[1] == 'v')
 		snprintf(url, sizeof(url),
-		         "https://api.bilibili.com/x/player/pagelist?aid=%s", bvid + 2);
+		         RELAY_BASE "/api/x/player/pagelist?aid=%s", bvid + 2);
 	else
 		snprintf(url, sizeof(url),
-		         "https://api.bilibili.com/x/player/pagelist?bvid=%s", bvid);
+		         RELAY_BASE "/api/x/player/pagelist?bvid=%s", bvid);
 	printf("GET %.80s\n", url);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -940,7 +876,7 @@ static int get_cid_appview(const char *bvid, int64_t *cid, int64_t *aid) {
 	char query[512];
 	if (app_sign(keys, vals, 6, query, sizeof(query)) != 0) return -1;
 	char url[640];
-	snprintf(url, sizeof(url), "https://app.bilibili.com/x/v2/view?%s", query);
+	snprintf(url, sizeof(url), RELAY_BASE "/app/x/v2/view?%s", query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -1008,7 +944,7 @@ int bili_pagelist(const char *bvid, BiliPage *out, int max, int *count) {
 	Json *j;
 
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/player/pagelist?%s=%s",
+	         RELAY_BASE "/api/x/player/pagelist?%s=%s",
 	         is_av ? "aid" : "bvid", is_av ? bvid + 2 : bvid);
 	printf("GET %.80s\n", url);
 	j = api_get(url, &body);
@@ -1025,7 +961,7 @@ int bili_pagelist(const char *bvid, BiliPage *out, int max, int *count) {
 
 	printf("pagelist failed, trying view.pages\n");
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/web-interface/view?%s=%s",
+	         RELAY_BASE "/api/x/web-interface/view?%s=%s",
 	         is_av ? "aid" : "bvid", is_av ? bvid + 2 : bvid);
 	j = api_get(url, &body);
 	if (!j) return -1;
@@ -1082,7 +1018,7 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 			             net_now(), query, sizeof(query)) != 0)
 				continue;
 			snprintf(url, sizeof(url),
-			         "https://api.bilibili.com/x/player/wbi/v2?%s", query);
+			         RELAY_BASE "/api/x/player/wbi/v2?%s", query);
 			printf("sub: try1 wbi+aid+pageref\n");
 			j = api_get_ref(url, ref, &body);
 		} else if (v == 2) {
@@ -1092,12 +1028,12 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 			             query, sizeof(query)) != 0)
 				continue;
 			snprintf(url, sizeof(url),
-			         "https://api.bilibili.com/x/player/wbi/v2?%s", query);
+			         RELAY_BASE "/api/x/player/wbi/v2?%s", query);
 			printf("sub: try2 wbi plain\n");
 			j = api_get(url, &body);
 		} else {
 			snprintf(url, sizeof(url),
-			         "https://api.bilibili.com/x/player/v2?bvid=%s&cid=%s",
+			         RELAY_BASE "/api/x/player/v2?bvid=%s&cid=%s",
 			         bvid, cidstr);
 			printf("sub: try3 legacy\n");
 			j = api_get(url, &body);
@@ -1244,7 +1180,7 @@ int bili_report_history(int64_t aid, int64_t cid, int progress_s) {
 	const char *keys[] = { "aid", "cid", "progress", "platform", "csrf" };
 	const char *vals[] = { aidstr, cidstr, progstr, "web", csrf };
 	HttpResponse res;
-	if (net_post_fields("https://api.bilibili.com/x/v2/history/report",
+	if (net_post_fields(RELAY_BASE "/api/x/v2/history/report",
 	                    keys, vals, 5, &res) != 0)
 		return -1;
 	int rc = -1;
@@ -1297,7 +1233,7 @@ int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
 	printf("dm post: oid=%s aid=%s prog=%d len=%d\n",
 	       cidstr, aidstr, progress_ms, (int)strlen(msg));
 	HttpResponse res;
-	if (net_post_fields("https://api.bilibili.com/x/v2/dm/post",
+	if (net_post_fields(RELAY_BASE "/api/x/v2/dm/post",
 	                    keys, vals, 12, &res) != 0) {
 		snprintf(s_last_err, sizeof(s_last_err),
 		         "网络失败 step%d", g_net_last_step);
@@ -1421,7 +1357,7 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 		char query[2048];
 		if (wbi_sign(keys, vals, 6, s_mixin, net_now(), query, sizeof(query)) == 0) {
 			snprintf(url, sizeof(url),
-			         "https://api.bilibili.com/x/player/wbi/playurl?%s", query);
+			         RELAY_BASE "/api/x/player/wbi/playurl?%s", query);
 			u64 t0 = osGetTime();
 			j = api_get(url, &body);
 			ui_trace("playurl 一级(wbi): %s %dms %s", j ? "有响应" : "失败",
@@ -1446,7 +1382,7 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 	/* 2) 退回 html5 免登录接口 */
 	printf("wbi playurl failed, trying html5...\n");
 	snprintf(url, sizeof(url),
-	         "https://api.bilibili.com/x/player/playurl?"
+	         RELAY_BASE "/api/x/player/playurl?"
 	         "%s=%s&cid=%s&qn=%d&type=mp4&platform=html5&high_quality=1",
 	         is_av ? "avid" : "bvid", is_av ? bvid + 2 : bvid, cidstr, qn);
 	printf("GET %.90s\n", url);
@@ -1485,7 +1421,7 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 		char query[1024];
 		if (app_sign(keys, vals, 9, query, sizeof(query)) != 0) return -1;
 		snprintf(url, sizeof(url),
-		         "https://app.bilibili.com/x/playurl?%s", query);
+		         RELAY_BASE "/app/x/playurl?%s", query);
 		body = NULL;
 		j = api_get(url, &body);
 		if (!j) return -1;
@@ -1497,180 +1433,3 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 	return -1;
 }
 
-/* ---------- 扫码登录 ---------- */
-
-int bili_qr_generate(char *qr_url, size_t un, char *qrcode_key, size_t kn) {
-	char *body = NULL;
-	Json *j = api_get("https://passport.bilibili.com/x/passport-login/web/qrcode/generate", &body);
-	if (!j) return -1;
-	bool ok = json_get_str(j, -1, "data.url", qr_url, un) &&
-	          json_get_str(j, -1, "data.qrcode_key", qrcode_key, kn);
-	json_free(j);
-	free(body);
-	return ok ? 0 : -1;
-}
-
-/* 【试着补上 bili_jct】
- * 扫码登录只拿得到 SESSDATA:B 站一次下发五个 Set-Cookie,而 3DS 的 httpc
- * 对同名响应头只给得出一份(已确认 libctru 只有 httpcGetResponseHeader,
- * 没有枚举接口)。
- *
- * bili_jct 是 CSRF 令牌。会话里缺它时,有些页面会重新下发 —— 而我们读得到
- * 每个响应的**第一个** Set-Cookie,只要某个页面下发的第一个正好是它就成了。
- * 这是试探,成不成取决于服务端行为;失败只是白跑几个请求,不影响其它功能。
- *
- * 只在**刚登录完**跑一次:每次开机都跑的话,那几个 HTML 页面加起来
- * 几百 KB,3DS 上的启动会明显变慢,而结果多半和上次一样。 */
-static void try_recover_jct(void) {
-	if (net_get_cookie("bili_jct") || !net_get_cookie("SESSDATA")) return;
-	/* 从轻到重:nav 是小 JSON,后两个是整页 HTML,能早停就早停 */
-	static const char *const URLS[] = {
-		"https://api.bilibili.com/x/web-interface/nav",
-		"https://passport.bilibili.com/login",
-		"https://www.bilibili.com/account/history",
-	};
-	for (size_t i = 0; i < sizeof(URLS) / sizeof(URLS[0]); i++) {
-		HttpResponse r;
-		if (net_get(URLS[i], &r) != 0) { ui_trace("jct 探测 %d: 请求失败", (int)i); continue; }
-		/* 只记「第一个 cookie 叫什么」和长度 —— 值是有效凭证,不进日志 */
-		const char *sc = net_last_set_cookie();
-		char nm[48] = {0};
-		size_t n = strcspn(sc, "=");
-		if (n < sizeof(nm)) { memcpy(nm, sc, n); nm[n] = 0; }
-		ui_trace("jct 探测 %d: http %d sc=%dB 首个=[%s] jct=%s",
-		         (int)i, r.status, (int)strlen(sc), nm,
-		         net_get_cookie("bili_jct") ? "有" : "无");
-		net_response_free(&r);
-		if (net_get_cookie("bili_jct")) {
-			net_cookies_save_from("jct探测");
-			return;
-		}
-	}
-}
-
-/* 【走自己的 TLS 拿全部 Set-Cookie】
- * 成功返回 0 并且 *code 有效;返回负数表示这条路没走通,
- * 调用方**必须**退回 httpc 路径 —— 那条路虽然只拿得到 SESSDATA,
- * 但至少能登上。新路子不能让事情比现在更糟。 */
-static int qr_poll_tls(const char *qrcode_key, int *code) {
-	if (tls_init() != 0) return -1;
-
-	char path[384];
-	snprintf(path, sizeof(path),
-	         "/x/passport-login/web/qrcode/poll?qrcode_key=%s", qrcode_key);
-	char ck[2048];
-	net_cookie_header(ck, sizeof(ck));
-
-	int status = 0;
-	char sc[4096], body[4096];
-	if (tls_get("passport.bilibili.com", path, ck, &status,
-	            sc, sizeof(sc), body, sizeof(body)) != 0)
-		return -2;
-	if (status != 200) { ui_trace("qr(tls): http %d", status); return -3; }
-
-	Json *j = json_parse(body, strlen(body));
-	if (!j) { ui_trace("qr(tls): JSON 解析失败 body=%dB", (int)strlen(body)); return -4; }
-	int64_t c = -1;
-	json_get_int(j, -1, "data.code", &c);
-	*code = (int)c;
-
-	if (c == 0) {
-		/* 只记有几行、每行的 cookie 名 —— 值是有效凭证 */
-		int lines = sc[0] ? 1 : 0;
-		for (const char *p = sc; *p; p++) if (*p == '\n') lines++;
-		net_absorb_set_cookie(sc);
-		ui_trace("qr(tls): 登录成功,Set-Cookie %d 行 %dB -> sess=%s jct=%s uid=%s",
-		         lines, (int)strlen(sc),
-		         net_get_cookie("SESSDATA")   ? "有" : "无",
-		         net_get_cookie("bili_jct")   ? "有" : "无",
-		         net_get_cookie("DedeUserID") ? "有" : "无");
-		net_cookies_save_from("qrlogin/tls");
-		fetch_nav();
-		net_cookies_save_from("qrlogin/tls/nav");
-	}
-	json_free(j);
-	return 0;
-}
-
-int bili_qr_poll(const char *qrcode_key, int *code) {
-	{
-		int c = -1;
-		int r = qr_poll_tls(qrcode_key, &c);
-		if (r == 0) { *code = c; return 0; }
-		/* 每次轮询都失败会刷屏,只在第一次记一行 */
-		static bool warned = false;
-		if (!warned) { warned = true; ui_trace("qr: TLS 路径不可用(%d),退回 httpc", r); }
-	}
-	*code = -1;
-	char url[384];
-	snprintf(url, sizeof(url),
-	         "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=%s",
-	         qrcode_key);
-	char *body = NULL;
-	Json *j = api_get(url, &body);
-	if (!j) return -1;
-
-	int64_t c = -1;
-	json_get_int(j, -1, "data.code", &c);
-	*code = (int)c;
-
-	if (c == 0) {
-		/* 登录成功:cookie 值都在 data.url 的 query 里。
-		 * 2048 不是 1024:这串是 crossDomain 跳转 URL,末尾还挂着一个
-		 * 整体转义过的 gourl。截断了的话前面的 SESSDATA 可能刚好被切掉一半,
-		 * 而 query_param 对「截断」和「本来就这么长」分不出来 —— 静默出错 */
-		char curl[2048] = {0};
-		json_get_str(j, -1, "data.url", curl, sizeof(curl));
-		char val[512];
-		int n_uid = 0, n_md5 = 0, n_sess = 0, n_jct = 0;
-		if (query_param(curl, "DedeUserID", val, sizeof(val)))        { n_uid  = (int)strlen(val); net_set_cookie("DedeUserID", val); }
-		if (query_param(curl, "DedeUserID__ckMd5", val, sizeof(val))) { n_md5  = (int)strlen(val); net_set_cookie("DedeUserID__ckMd5", val); }
-		if (query_param(curl, "SESSDATA", val, sizeof(val)))          { n_sess = (int)strlen(val); net_set_cookie("SESSDATA", val); }
-		if (query_param(curl, "bili_jct", val, sizeof(val)))          { n_jct  = (int)strlen(val); net_set_cookie("bili_jct", val); }
-		/* 只记长度,不记值 —— 这几个是有效凭证,写进 trace.log 就等于泄露 */
-		ui_trace("qr ok: url=%dB uid=%d md5=%d sess=%d jct=%d",
-		         (int)strlen(curl), n_uid, n_md5, n_sess, n_jct);
-		/* poll 的正文里会不会直接带着?顺手看一眼,不花钱 */
-		ui_trace("qr: poll 正文 %dB 含jct=%d 含cookie_info=%d",
-		         body ? (int)strlen(body) : 0,
-		         (body && strstr(body, "bili_jct")) ? 1 : 0,
-		         (body && strstr(body, "cookie_info")) ? 1 : 0);
-
-		/* 【兜底】data.url 里没有就去 Set-Cookie 响应头里找。
-		 * 服务端把凭证从 query 挪进响应头之后,老路径会「成功地拿到 0 个
-		 * cookie」——code 还是 0、url 还在,只是参数没了,静默失效。 */
-		if (!n_sess) {
-			char names[200];
-			query_names(curl, names, sizeof(names));
-			ui_trace("qr: data.url 无凭证,参数为 [%s]", names);
-			const char *sc = net_last_set_cookie();
-			if (header_cookie(sc, "DedeUserID", val, sizeof(val)))        { n_uid  = (int)strlen(val); net_set_cookie("DedeUserID", val); }
-			if (header_cookie(sc, "DedeUserID__ckMd5", val, sizeof(val))) { n_md5  = (int)strlen(val); net_set_cookie("DedeUserID__ckMd5", val); }
-			if (header_cookie(sc, "SESSDATA", val, sizeof(val)))          { n_sess = (int)strlen(val); net_set_cookie("SESSDATA", val); }
-			if (header_cookie(sc, "bili_jct", val, sizeof(val)))          { n_jct  = (int)strlen(val); net_set_cookie("bili_jct", val); }
-			ui_trace("qr: Set-Cookie %dB -> uid=%d md5=%d sess=%d jct=%d",
-			         (int)strlen(sc ? sc : ""), n_uid, n_md5, n_sess, n_jct);
-		}
-		/* 【为什么不去请求 data.url】
-		 * 新版流程里 data.url 的参数是 [ticket, gourl, first_domain],
-		 * 看着像「拿 ticket 去换 cookie」。实测过了:那个地址返回 200,
-		 * 但**一个 Set-Cookie 都不设**,而且会跟着 gourl 把 B 站首页
-		 * 整整 143KB 的 HTML 拉下来。纯浪费流量,别再加回去。
-		 *
-		 * bilibili.com 的 cookie 确实全在 poll 那次响应的多个 Set-Cookie 头里,
-		 * 但 3DS 的 httpc 对同名响应头**只给得出一份**,我们只读得到
-		 * 排在最前面的 SESSDATA。所以扫码登录能登上、但注定缺 bili_jct。
-		 * 需要 csrf 的功能改由用户手动导入 bili_jct 解锁(见 README)。 */
-		net_cookies_save_from("qrlogin");
-		fetch_nav(); /* 刷新登录态和用户名 */
-		try_recover_jct();
-		/* 再存一次:nav 的响应里可能补发了 bili_jct(登录那一次的响应头
-		 * 只捞得到 SESSDATA),被 absorb 收进内存了但还没落盘 */
-		net_cookies_save_from("qrlogin/nav");
-		ui_trace("qr ok: fetch_nav 之后 logged_in=%d jct=%s", (int)s_logged_in,
-		         net_get_cookie("bili_jct") ? "有" : "无");
-	}
-	json_free(j);
-	free(body);
-	return 0;
-}

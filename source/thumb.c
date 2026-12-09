@@ -436,16 +436,10 @@ static void loader_main(void *arg) {
 		if (i >= s_n || s_quit) break;
 		if (s_state[i] != TS_PENDING) continue;
 		if (!s_url[i][0]) { s_state[i] = TS_NONE; continue; }
-		/* 提速关键:图床走 HTTP——3DS 上 TLS 握手要几百毫秒,20 张
-		 * 串行光握手就十几秒;封面是公开内容,明文无妨。失败回落 HTTPS */
+		/* 封面已由 bili.c 改写为中转明文 HTTP (/img/<host>/<path>) */
 		char url[256];
-		const char *u = s_url[i];
-		if (!strncmp(u, "https://", 8))
-			snprintf(url, sizeof(url), "http://%.215s@%dw_%dh_1c.jpg",
-			         u + 8, THUMB_W, THUMB_H);
-		else
-			snprintf(url, sizeof(url), "%.223s@%dw_%dh_1c.jpg",
-			         u, THUMB_W, THUMB_H);
+		snprintf(url, sizeof(url), "%.223s@%dw_%dh_1c.jpg",
+		         s_url[i], THUMB_W, THUMB_H);
 		/* 先查 SD 缓存:命中就完全跳过网络 */
 		u64 tq0 = osGetTime();
 		size_t clen = cache_read(url, jd.cbuf, sizeof(jd.cbuf));
@@ -467,29 +461,12 @@ static void loader_main(void *arg) {
 		int r;
 		for (;;) {
 			r = net_get_img(url, &res);
-			if ((r != 0 || res.status != 200) && !s_quit) {
-				if (r == 0) net_response_free(&res);
-				snprintf(url, sizeof(url), "%.223s@%dw_%dh_1c.jpg",
-				         s_url[i], THUMB_W, THUMB_H);
-				fb = true;
-				r = net_get_img(url, &res);
-			}
 			/* 【被挂起掐断的不算失败】按 HOME 时 net_cancel_img 会让在途请求
-			 * 立刻返回错误。要是就此 TS_NONE,每按一次 HOME 就永久少一张封面 ——
-			 * 那等于拿"少张图"换"少等两秒",不划算。等恢复了重来一次。
-			 * URL 要复原:上面的 https 回落已经把它改写过了。 */
+			 * 立刻返回错误。等恢复了重来一次。 */
 			if (r != 0 && s_suspend && !s_quit && !net_is_shutting_down()) {
 				while (s_suspend && !s_quit && !net_is_shutting_down())
 					svcSleepThread(30 * 1000 * 1000LL);
 				if (s_quit) break;
-				const char *uu = s_url[i];
-				if (!strncmp(uu, "https://", 8))
-					snprintf(url, sizeof(url), "http://%.215s@%dw_%dh_1c.jpg",
-					         uu + 8, THUMB_W, THUMB_H);
-				else
-					snprintf(url, sizeof(url), "%.223s@%dw_%dh_1c.jpg",
-					         uu, THUMB_W, THUMB_H);
-				fb = false;
 				continue;
 			}
 			break;

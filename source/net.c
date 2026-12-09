@@ -512,7 +512,8 @@ static int do_request_ka(HTTPC_RequestMethod method, const char *url,
 	 * 就会留下一个指向已失效栈变量的登记项。 */
 	inflight_add(&ctx, s_req_cancelable);
 
-	httpcSetSSLOpt(&ctx, SSLCOPT_DisableVerify); /* 3DS 根证书太旧,禁用校验 */
+	if (!strncmp(url, "https://", 8))
+		httpcSetSSLOpt(&ctx, SSLCOPT_DisableVerify);
 	/* keep-alive 分场景:
 	 *   API(默认 false):关。开着时若某次响应没读干净,后一个请求会读到
 	 *     前一个响应的残留 —— 实测症状是"字幕内容是别的视频的"。
@@ -765,7 +766,8 @@ static int ns_open_internal(NetStream *s, const char *url, u64 offset, int depth
 	/* 流也登记进去:退出时要能一起掐,否则下载线程卡在 ns_read 里收不回来。
 	 * img=false —— 按 HOME 时不掐流,那会打断正在看的视频。 */
 	inflight_add(&s->ctx, false);
-	httpcSetSSLOpt(&s->ctx, SSLCOPT_DisableVerify);
+	if (!strncmp(url, "https://", 8))
+		httpcSetSSLOpt(&s->ctx, SSLCOPT_DisableVerify);
 	httpcSetKeepAlive(&s->ctx, HTTPC_KEEPALIVE_ENABLED);
 	add_common_headers(&s->ctx);
 

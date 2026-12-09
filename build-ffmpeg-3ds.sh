@@ -38,7 +38,7 @@ echo "==> configure..."
 	--disable-zlib --disable-bzlib --disable-lzma --disable-iconv \
 	--disable-everything \
 	--enable-decoder=h264,aac,aac_latm,mp3,mjpeg \
-	--enable-demuxer=mov,mp3,flv \
+	--enable-demuxer=mov,mp3,flv,mpegts \
 	--enable-parser=h264,aac \
 	--enable-bsf=h264_mp4toannexb,extract_extradata \
 	--enable-protocol=file \
@@ -51,6 +51,6 @@ echo "==> make(几分钟)..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 
 echo "==> 安装到 $DEVKITPRO/portlibs/3ds(需要 sudo)..."
-sudo make install
+if [ "$(id -u)" -eq 0 ]; then make install; else sudo make install; fi
 
 echo "==> 完成。回到工程目录 make 即可。"

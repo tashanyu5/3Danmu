@@ -154,7 +154,5 @@ void ui_text_clipped(float x, float y, float scale, uint32_t color,
                      const char *utf8, float maxw);
 void ui_rect(float x, float y, float w, float h, uint32_t color);
 
-/* 绘制 qrcodegen 输出的二维码(含白色安静区) */
-void ui_qr(const uint8_t *qrcode, float cx, float cy, int module_px);
 
 #endif

@@ -2622,18 +2622,16 @@ static int player_play_inner(const char *url, const char *title) {
 
 	uint8_t *aviobuf = (uint8_t *)av_malloc(AVIO_BUF_SIZE);
 	p->avio = avio_alloc_context(aviobuf, AVIO_BUF_SIZE, 0, p,
-	                             avio_read_cb, NULL, avio_seek_cb);
+	                             avio_read_cb, NULL,
+	                             p->ns.size ? avio_seek_cb : NULL);
 	if (!p->avio) goto done;
+	if (!p->ns.size) p->avio->seekable = 0;   /* 实时 MPEG-TS 转码流不可 seek */
 
 	p->fmt = avformat_alloc_context();
 	p->fmt->pb = p->avio;
 	p->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
-	/* 【长视频起播慢的关键】ffmpeg 默认最多探测 5MB / 5 秒内容来猜格式和
-	 * 参数,而这些字节都要从网络上拉。我们**已经知道**是 MP4 + H.264 + AAC,
-	 * 探那么多纯属浪费:一路把带宽耗在探测上,进度条就一直在缓冲。
-	 * 收紧到 256KB / 1 秒;不够的话 find_stream_info 会自己多读一点。 */
 	p->fmt->probesize = 256 * 1024;
-	p->fmt->max_analyze_duration = AV_TIME_BASE;   /* 1 秒 */
+	p->fmt->max_analyze_duration = 2 * AV_TIME_BASE;
 	s_io_seeks = 0;
 	s_io_seek_ms = 0;
 	u64 t_open = osGetTime();
