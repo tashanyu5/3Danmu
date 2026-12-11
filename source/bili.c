@@ -599,9 +599,10 @@ int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
 		BiliVideo *v = &out[*count];
 		memset(v, 0, sizeof(*v));
 		v->views = -1;
-		int64_t type = 0;
+		int64_t type = 0, attr = 0;
 		json_get_int(j, el, "type", &type);
 		if (type != 2) continue;                 /* 2 = 视频稿件 */
+		if (json_get_int(j, el, "attr", &attr) && attr != 0) continue; /* 失效稿件 */
 		json_get_str(j, el, "bvid", v->bvid, sizeof(v->bvid));
 		json_get_int(j, el, "id", &v->aid);
 		json_get_str(j, el, "title", v->title, sizeof(v->title));
@@ -613,7 +614,8 @@ int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
 		if (json_get_int(j, el, "cnt_info.play", &play)) v->views = play;
 		/* 收藏夹的条目里,分 P 数这个字段叫 page(不是 videos) */
 		if (json_get_int(j, el, "page", &np) && np > 0) v->pages = (int)np;
-		if (v->bvid[0] && v->title[0]) (*count)++;
+		if (v->bvid[0] && v->title[0] && strcmp(v->title, "已失效视频") != 0)
+			(*count)++;
 	}
 	json_free(j);
 	free(body);
@@ -1342,7 +1344,17 @@ static void log_quality(Json *j, int want) {
 	         want, (int)got, acc[0] ? acc : "未知");
 }
 
-static bool extract_durl(Json *j, char *url_out, size_t urllen) {
+static bool extract_durl(Json *j, char *url_out, size_t urllen, int64_t *tl_ms) {
+	if (tl_ms) {
+		int64_t tl = 0;
+		if (!json_get_int(j, -1, "data.timelength", &tl) || tl <= 0)
+			json_get_int(j, -1, "timelength", &tl);
+		if (tl <= 0)
+			json_get_int(j, -1, "data.durl[0].length", &tl);
+		if (tl <= 0)
+			json_get_int(j, -1, "durl[0].length", &tl);
+		*tl_ms = tl;
+	}
 	char cand[2048];
 	/* 主地址 + 备选地址逐个试,取第一个非 p2p 的 */
 	const char *paths[] = {
@@ -1375,7 +1387,13 @@ static bool extract_durl(Json *j, char *url_out, size_t urllen) {
 }
 
 int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size_t urllen) {
+	return bili_get_play_url_ex(bvid, cid, qn, url_out, urllen, NULL);
+}
+
+int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, size_t urllen,
+                         int64_t *timelength_ms) {
 	url_out[0] = 0;
+	if (timelength_ms) *timelength_ms = 0;
 	char cidstr[24], url[2560], qnstr[8];
 	i64_to_str(cid, cidstr);
 	snprintf(qnstr, sizeof(qnstr), "%d", qn);
@@ -1403,7 +1421,7 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 			         (int)(osGetTime() - t0), j ? "" : s_last_err);
 			if (j) {
 				log_quality(j, qn);
-				bool ok = extract_durl(j, url_out, urllen);
+				bool ok = extract_durl(j, url_out, urllen, timelength_ms);
 				json_free(j);
 				free(body);
 				if (ok) return 0;
@@ -1434,7 +1452,7 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 	}
 	if (j) {
 		log_quality(j, qn);
-		bool ok = extract_durl(j, url_out, urllen);
+		bool ok = extract_durl(j, url_out, urllen, timelength_ms);
 		json_free(j);
 		free(body);
 		if (ok) return 0;
@@ -1464,7 +1482,7 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 		body = NULL;
 		j = api_get(url, &body);
 		if (!j) return -1;
-		bool ok = extract_durl(j, url_out, urllen);
+		bool ok = extract_durl(j, url_out, urllen, timelength_ms);
 		json_free(j);
 		free(body);
 		if (ok) { printf("app playurl ok\n"); return 0; }
@@ -1472,3 +1490,41 @@ int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url_out, size
 	return -1;
 }
 
+
+int bili_qr_generate(char *qr_url, size_t un, char *qrcode_key, size_t kn) {
+	qr_url[0] = 0;
+	qrcode_key[0] = 0;
+	char *body = NULL;
+	Json *j = api_get(RELAY_BASE "/passport/x/passport-login/web/qrcode/generate", &body);
+	if (!j) return -1;
+	bool ok = json_get_str(j, -1, "data.url", qr_url, un) &&
+	          json_get_str(j, -1, "data.qrcode_key", qrcode_key, kn);
+	json_free(j);
+	free(body);
+	return ok ? 0 : -1;
+}
+
+int bili_qr_poll(const char *qrcode_key, int *code) {
+	*code = -1;
+	char url[256];
+	snprintf(url, sizeof(url),
+	         RELAY_BASE "/passport/x/passport-login/web/qrcode/poll?qrcode_key=%s",
+	         qrcode_key);
+	char *body = NULL;
+	Json *j = api_get(url, &body);
+	if (!j) return -1;
+	int64_t c = -1;
+	bool ok = json_get_int(j, -1, "data.code", &c);
+	json_free(j);
+	free(body);
+	if (!ok) return -1;
+	*code = (int)c;
+	if (*code == 0) {
+		/* 服务端已自动拦截 Set-Cookie 并持久化到 .env,刷新 nav 同步登录态与 mid */
+		s_mid = 0;
+		s_mixin[0] = 0;
+		fetch_nav();
+		ui_trace("qr ok: logged_in=%d uname=%s", (int)s_logged_in, s_uname);
+	}
+	return 0;
+}

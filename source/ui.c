@@ -3,6 +3,7 @@
 #include <string.h>
 #include <math.h>
 #include "ui.h"
+#include "vendor/qrcodegen.h"
 #include "thread_util.h"
 #undef printf      /* ui.c 内部要用真 printf 写控制台,不能再绕回 ui_printf
                     * (否则重放历史会把历史再写一遍进环形缓冲) */
@@ -716,6 +717,19 @@ bool ui_button(float x, float y, float w, float h, const char *label,
 	ui_text(x + (w - tw) / 2, y + (h - th) / 2, UI_SHARP,
 	        UI_COL_WHITE, label);
 	return hit;
+}
+
+void ui_qr(const uint8_t *qrcode, float cx, float cy, int module_px) {
+	int size = qrcodegen_getSize(qrcode);
+	float px = (float)module_px;
+	float total = (size + 8) * px; /* 每边 4 模块安静区 */
+	float x0 = cx - total / 2, y0 = cy - total / 2;
+	ui_rect(x0, y0, total, total, UI_COL_WHITE);
+	float off = 4 * px;
+	for (int y = 0; y < size; y++)
+		for (int x = 0; x < size; x++)
+			if (qrcodegen_getModule(qrcode, x, y))
+				ui_rect(x0 + off + x * px, y0 + off + y * px, px, px, UI_COL_BLACK);
 }
 
 /* ---------- 设置列表 + 说明 ----------

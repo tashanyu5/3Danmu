@@ -70,6 +70,17 @@ int bili_fav_folders(BiliFavFolder *out, int max, int *count);
 int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
                   int *count, bool *has_more);
 
+#define PLAYLIST_PAGE_MAX 20
+typedef struct {
+	bool      active;
+	int64_t   media_id;
+	int       current_page;
+	bool      has_more;
+	int       count;
+	int       current_index;
+	BiliVideo items[PLAYLIST_PAGE_MAX];
+} PlaylistContext;
+
 /* 视频搜索(需要 WBI 签名) */
 int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *count);
 
@@ -109,6 +120,12 @@ int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
 
 /* 取 mp4 直链。qn:16=360P(免登录) 32=480P(需登录) */
 int bili_get_play_url(const char *bvid, int64_t cid, int qn, char *url, size_t urllen);
+int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url, size_t urllen,
+                         int64_t *timelength_ms);
+
+/* 扫码登录(经中转服务端 /passport/ 代理,登录成功后服务端自动同步凭据) */
+int bili_qr_generate(char *qr_url, size_t un, char *qrcode_key, size_t kn);
+int bili_qr_poll(const char *qrcode_key, int *code);
 
 
 #endif

@@ -92,10 +92,15 @@ typedef struct {
 	volatile int eof, err, quit;
 	volatile u64 seek_target;
 	volatile int seek_req;
+	volatile int seek_is_time;
+	volatile double seek_target_sec;
+	volatile int seek_failed;
 } NetRing;
 
 typedef struct {
 	/* 网络 & 解封装 */
+	char base_url[2048];
+	double seek_offset_sec;
 	NetStream ns;
 	NetRing ring;
 	AVIOContext *avio;
@@ -249,6 +254,13 @@ static int  s_mvd_fail_streak = 0;   /* 连续几个视频硬解失败 */
 static int s_mvd_dbg = 0;
 static bool s_pref_danmaku = true;
 static bool s_pref_force_sw = false;
+static bool s_pref_auto_next_fav = true;
+static bool (*s_auto_next_cb)(char *title_out, size_t n) = NULL;
+static bool s_auto_next_go = false;
+
+bool player_auto_next_fav(void) { return s_pref_auto_next_fav; }
+void player_set_auto_next_cb(bool (*cb)(char *title_out, size_t n)) { s_auto_next_cb = cb; }
+bool player_take_auto_next(void) { bool v = s_auto_next_go; s_auto_next_go = false; return v; }
 /* HOME 挂起请求(APT 钩子置位,渲染循环消费)。
  * 【为什么必须有】按 HOME 后应用被挂起,但**我们的线程不会自动停**:
  * 下载线程还在满速拉流、解码线程还在跑 —— Wi-Fi 和系统服务被占着,
@@ -359,6 +371,9 @@ static void calc_output_size(Player *p) {
 	p->oh = oh & ~1;
 }
 
+static int64_t s_meta_duration_ms = 0;
+void player_set_duration_ms(int64_t ms) { s_meta_duration_ms = ms > 0 ? ms : 0; }
+
 void player_set_meta(int64_t aid, int64_t cid, const char *bvid) {
 	s_meta_aid = aid;
 	s_meta_cid = cid;
@@ -369,6 +384,7 @@ void player_set_login_cb(bool (*cb)(void)) { s_login_cb = cb; }
  * (竖屏/2D 片开着 3D 只会花屏),记住上次的值弊大于利。 */
 void player_prefs_init(void) {
 	s_pref_danmaku = settings_get("danmaku", s_pref_danmaku ? 1 : 0) != 0;
+	s_pref_auto_next_fav = settings_get("auto_next_fav", 1) != 0;
 	s_pref_sub = settings_get("sub", s_pref_sub ? 1 : 0) != 0;
 	int v;
 	v = settings_get("dm_size", s_dm_size);
@@ -392,6 +408,34 @@ void player_set_prefs(bool danmaku_on, bool force_sw, int qn) {
 
 /* ---------- 下载线程 + 环形缓冲 ---------- */
 
+static void build_start_url(const char *base, double start_sec, char *out, size_t outlen) {
+	snprintf(out, outlen, "%s", base ? base : "");
+	/* 移除已有的 ?start=... 或 &start=...,防止多次拖动重复拼接 */
+	char *q = strchr(out, '?');
+	if (q) {
+		char *p = q;
+		while ((p = strstr(p, "start=")) != NULL) {
+			if (p > out && (p[-1] == '?' || p[-1] == '&')) {
+				char *amp = strchr(p, '&');
+				if (p[-1] == '?') {
+					if (amp) memmove(p, amp + 1, strlen(amp + 1) + 1);
+					else p[-1] = 0;
+				} else {
+					if (amp) memmove(p - 1, amp, strlen(amp) + 1);
+					else p[-1] = 0;
+				}
+				break;
+			}
+			p += 6;
+		}
+	}
+	if (start_sec > 0.05) {
+		size_t len = strlen(out);
+		snprintf(out + len, outlen > len ? outlen - len : 0,
+		         "%sstart=%.2f", strchr(out, '?') ? "&" : "?", start_sec);
+	}
+}
+
 static void downloader_main(void *arg) {
 	Player *p = (Player *)arg;
 	NetRing *r = &p->ring;
@@ -405,6 +449,44 @@ static void downloader_main(void *arg) {
 	u64 last_read_ms = osGetTime();   /* 上次真正从 socket 读到东西的时刻 */
 	int stall_count = 0;              /* 本次播放累计断线次数 */
 	while (!r->quit) {
+		if (r->seek_req && r->seek_is_time) {
+			char seek_url[2048];
+			build_start_url(p->base_url, r->seek_target_sec, seek_url, sizeof(seek_url));
+			int attempt = 0, ok = 0;
+			while (!r->quit && !p->quit && !net_is_shutting_down()) {
+				ns_close(&p->ns);
+				if (ns_open(&p->ns, seek_url, 0) == 0) {
+					ok = 1;
+					break;
+				}
+				attempt++;
+				if (attempt >= SEEK_RETRY_MAX) break;
+				p->net_stall = attempt;
+				s64 wait_ms = 400 + (s64)attempt * 400;
+				if (wait_ms > 2000) wait_ms = 2000;
+				for (s64 slept = 0; slept < wait_ms; slept += 100) {
+					if (r->quit || p->quit || net_is_shutting_down()) break;
+					svcSleepThread(100 * 1000 * 1000LL);
+				}
+			}
+			p->net_stall = 0;
+			if (ok) {
+				r->rd = 0;
+				r->wr = 0;
+				r->base = 0;
+				r->eof = 0;
+				r->err = 0;
+				r->total = p->ns.size;
+				r->seek_failed = 0;
+				last_read_ms = osGetTime();
+			} else {
+				r->seek_failed = 1;
+			}
+			r->seek_is_time = 0;
+			__dmb();
+			r->seek_req = 0;
+			continue;
+		}
 		if (r->seek_req) {
 			/* 【seek 失败也要重连,不能一次就判死】
 			 * 拖进度条 = 断开 + 按新 Range 重连 + 一次 HTTPS 握手,
@@ -474,6 +556,7 @@ static void downloader_main(void *arg) {
 			if ((r->wr - r->rd) >= RING_CAP / 2)
 				svcSleepThread(8 * 1000 * 1000LL);
 		} else {
+			if (r->seek_req) continue;
 			/* 【判 EOF 要先看位置,再看返回值】
 			 * 原来的判据是「n==0 **且** 已到末尾」。可是拖到片尾时
 			 * ns_read 往往是**报错**(n<0)而不是返回 0 —— 于是明明
@@ -1906,7 +1989,133 @@ static void worker_main(void *arg) {
 		}
 		/* 缓冲中不歇:继续读网络、填队列 */
 
-		/* 跳转请求:ffmpeg 定位 → 冲刷解码器与队列 → 重置时钟 */
+		/* 跳转请求:无固定长度实时流走 &start= 重连,固定长度走字节 Range seek */
+		if (p->seek_req && !p->ns.size) {
+			double tgt = p->seek_to;
+			double max_seek = p->duration > 1.0 ? p->duration - 1.0 : 0.0;
+			if (tgt < 0.0) tgt = 0.0;
+			if (tgt > max_seek) tgt = max_seek;
+			p->buffering = 1;
+			while (vq_len > 0) {
+				if (vq[vq_head]) av_packet_free(&vq[vq_head]);
+				vq[vq_head] = NULL;
+				vq_head = (vq_head + 1) % VQ_CAP;
+				vq_len--;
+			}
+			vq_head = 0;
+			y2r_drain(p);
+			p->ring.seek_target_sec = tgt;
+			p->ring.seek_is_time = 1;
+			p->ring.seek_failed = 0;
+			__dmb();
+			p->ring.seek_req = 1;
+			net_cancel_streams();
+			while (p->ring.seek_req && !p->quit && !net_is_shutting_down())
+				svcSleepThread(2 * 1000 * 1000LL);
+			if (!p->quit && !net_is_shutting_down() && !p->ring.seek_failed) {
+				if (p->bsf) av_bsf_free(&p->bsf);
+				if (p->vdec) avcodec_free_context(&p->vdec);
+				if (p->adec) avcodec_free_context(&p->adec);
+				if (p->swr) swr_free(&p->swr);
+				if (p->sws) { sws_freeContext(p->sws); p->sws = NULL; }
+				y2r_teardown(p);
+				if (p->fmt) avformat_close_input(&p->fmt);
+				if (p->avio) { av_freep(&p->avio->buffer); avio_context_free(&p->avio); }
+
+				uint8_t *aviobuf = (uint8_t *)av_malloc(AVIO_BUF_SIZE);
+				p->avio = aviobuf ? avio_alloc_context(aviobuf, AVIO_BUF_SIZE, 0, p,
+				                                       avio_read_cb, NULL, NULL) : NULL;
+				if (p->avio) p->avio->seekable = 0;
+				p->fmt = avformat_alloc_context();
+				if (p->avio && p->fmt) {
+					p->fmt->pb = p->avio;
+					p->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+					p->fmt->probesize = 256 * 1024;
+					p->fmt->max_analyze_duration = 2 * AV_TIME_BASE;
+					if (avformat_open_input(&p->fmt, "", NULL, NULL) == 0 &&
+					    avformat_find_stream_info(p->fmt, NULL) >= 0) {
+						p->vstream = p->astream = -1;
+						for (unsigned i = 0; i < p->fmt->nb_streams; i++) {
+							enum AVMediaType t = p->fmt->streams[i]->codecpar->codec_type;
+							if (t == AVMEDIA_TYPE_VIDEO && p->vstream < 0) p->vstream = (int)i;
+							if (t == AVMEDIA_TYPE_AUDIO && p->astream < 0) p->astream = (int)i;
+						}
+						if (p->vstream >= 0) {
+							AVCodecParameters *vpar = p->fmt->streams[p->vstream]->codecpar;
+							if (vpar->codec_id == AV_CODEC_ID_H264) {
+								const AVBitStreamFilter *f = av_bsf_get_by_name("h264_mp4toannexb");
+								if (f && av_bsf_alloc(f, &p->bsf) == 0) {
+									avcodec_parameters_copy(p->bsf->par_in, vpar);
+									av_bsf_init(p->bsf);
+								}
+							}
+							if (p->use_mvd) {
+								if (!mvd_reset(p)) { p->ret = -99; break; }
+							} else if (!sw_start(p)) {
+								p->ret = -1; break;
+							}
+							p->audio_ok = false;
+							if (p->astream >= 0 && p->ndsp_ok) {
+								AVCodecParameters *apar = p->fmt->streams[p->astream]->codecpar;
+								const AVCodec *ac = avcodec_find_decoder(apar->codec_id);
+								if (ac) {
+									p->adec = avcodec_alloc_context3(ac);
+									avcodec_parameters_to_context(p->adec, apar);
+									if (avcodec_open2(p->adec, ac, NULL) == 0) {
+										AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_STEREO;
+										swr_alloc_set_opts2(&p->swr,
+											&out_layout, AV_SAMPLE_FMT_S16, SAMPLE_RATE,
+											&p->adec->ch_layout, p->adec->sample_fmt, p->adec->sample_rate,
+											0, NULL);
+										if (p->swr && swr_init(p->swr) == 0)
+											p->audio_ok = true;
+									}
+								}
+							}
+							if (p->audio_ok) {
+								ndspChnWaveBufClear(0);
+								ndspChnReset(0);
+								ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+								ndspChnSetRate(0, (float)SAMPLE_RATE);
+								ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+								for (int i = 0; i < AUDIO_NBUFS; i++) {
+									memset(&p->wbuf[i], 0, sizeof(p->wbuf[i]));
+									p->wbuf[i].data_vaddr = p->abuf + i * AUDIO_SAMPLES_PER_BUF * 2;
+									p->wbuf[i].status = NDSP_WBUF_DONE;
+								}
+								p->next_wbuf = 0;
+								applied_pause = false;
+							}
+							p->pending_n = 0;
+							pkt_retry = 0;
+							noframe_run = 0;
+							p->samples_done = 0;
+							p->clock_resync = true;
+							p->seek_offset_sec = tgt;
+							p->seek_skip = 0.0;
+							p->start_ms = osGetTime();
+							p->mb_full = 0;
+							eof = false;
+							p->dbg_eof = 0;
+							vclock_fallback = 0.0;
+							p->clock_ms = 0;
+							clock_hold = 0.0;
+							p->seek_gen++;
+							if (p->pause) need_frame = true;
+						} else {
+							p->ret = -1; break;
+						}
+					} else {
+						p->ret = -1; break;
+					}
+				} else {
+					p->ret = -1; break;
+				}
+			}
+			__dmb();
+			p->seek_req = 0;
+			continue;
+		}
 		if (p->seek_req) {
 			double tgt = p->seek_to;
 			int64_t ts = (int64_t)(tgt * AV_TIME_BASE);
@@ -2068,8 +2277,13 @@ static void worker_main(void *arg) {
 			 * (≈90ms)。等到彻底吃干才冻结时钟,那期间 NDSP 已经在放
 			 * 静音、而时钟还在往前跑,音画就永久错开一截;提前冻结,
 			 * 时钟和实际出声的样本始终对得上 */
-			if (!p->buffering && freeb >= AUDIO_NBUFS - 2 &&
-			    !eof && !p->ring.eof) {
+			if (p->ring.eof || eof || p->ring.err) {
+				if (p->buffering) {
+					waiting_danmaku = false;
+					p->buffering = 0;
+					printf("resume (eof)\n");
+				}
+			} else if (!p->buffering && freeb >= AUDIO_NBUFS - 2) {
 				p->buffering = 1;
 				printf("buffering...\n");
 				/* 【「缓冲中」有两种完全不同的成因,得分开】
@@ -2306,7 +2520,7 @@ static void worker_main(void *arg) {
 					              (unsigned long)p->mvd_skipped,
 					              vq_len, (dr & MVD_CONSUMED) ? 1 : 0);
 					p->dec_switch = 1;
-					p->seek_to = (double)p->clock_ms / 1000.0;
+					p->seek_to = p->seek_offset_sec + (double)p->clock_ms / 1000.0;
 					__dmb();
 					p->seek_req = 1;
 					noframe_run = 0;
@@ -2398,17 +2612,26 @@ static void worker_main(void *arg) {
 			}
 		}
 
-		if (eof) {
-			need_frame = false;   /* 片尾解不出新帧,别为它空转 */
-			audio_reap(p);
-			bool drained = true;
-			for (int i = 0; i < AUDIO_NBUFS; i++)
-				if (p->wbuf[i].status == NDSP_WBUF_QUEUED ||
-				    p->wbuf[i].status == NDSP_WBUF_PLAYING)
-					drained = false;
-			if (vq_len == 0 && !p->mb_full && drained) {
-				p->ret = 0;
-				break;
+		{
+			bool net_eof = (p->ring.eof && p->ring.wr == p->ring.rd) || eof;
+			if (net_eof) {
+				need_frame = false;   /* 片尾解不出新帧,别为它空转 */
+				if (p->buffering) { waiting_danmaku = false; p->buffering = 0; }
+				audio_reap(p);
+				bool drained = true;
+				for (int i = 0; i < AUDIO_NBUFS; i++)
+					if (p->wbuf[i].status == NDSP_WBUF_QUEUED ||
+					    p->wbuf[i].status == NDSP_WBUF_PLAYING)
+						drained = false;
+				bool v_drained = (vq_len == 0 && !p->mb_full);
+				if ((!p->ns.size && (v_drained || drained)) ||
+				    (v_drained && drained)) {
+					if (!drained && p->audio_ok) ndspChnWaveBufClear(0);
+					p->mb_full = 0;
+					p->dbg_eof = 1;
+					p->ret = 0;
+					break;
+				}
 			}
 		}
 
@@ -2551,6 +2774,7 @@ static int ns_open_job(Player *p) { return ns_open(&p->ns, s_open_url, 0); }
 static int player_play_inner(const char *url, const char *title) {
 	Player *p = &s_player;
 	memset(p, 0, sizeof(*p));
+	snprintf(p->base_url, sizeof(p->base_url), "%s", url ? url : "");
 	p->vstream = p->astream = -1;
 	p->ret = -1;
 	int ret = -1;
@@ -2667,6 +2891,8 @@ static int player_play_inner(const char *url, const char *title) {
 	       p->vw, p->vh, p->ow, p->oh, s_pref_aspect);
 	if (p->fmt->duration > 0)
 		p->duration = (double)p->fmt->duration / AV_TIME_BASE;
+	else if (s_meta_duration_ms > 0)
+		p->duration = (double)s_meta_duration_ms / 1000.0;
 	p->fps = av_q2d(p->fmt->streams[p->vstream]->avg_frame_rate);
 	if (p->fps <= 1.0 || p->fps > 61.0) p->fps = 30.0;
 
@@ -2848,6 +3074,9 @@ static int player_play_inner(const char *url, const char *title) {
 		bool in_psettings = false;   /* 播放设置子页 */
 		bool in_comments = false;   /* 评论区子页(视频照常播) */
 		bool in_pages = false;      /* 选集子页(视频暂停,上屏留住画面) */
+		bool in_countdown = false;   /* 收藏夹片尾 5 秒连播倒计时 */
+		u64  cd_t0 = 0;
+		char cd_title[160] = "";
 		/* 【选集是纯触屏页】滚动改成像素级,靠手指拖 —— 按行翻页在
 		 * 上百 P 的合集里要点几十次。摇杆和十字键在这一页**不接管**:
 		 * 它们在播放页是别的用途(方向键调进度、摇杆没占用),
@@ -2937,13 +3166,24 @@ static int player_play_inner(const char *url, const char *title) {
 			bool holding = (kHeld & KEY_TOUCH) != 0;      /* 持续按住 */
 			if (holding) hidTouchRead(&tp);
 
-			if (kDown & KEY_B) {
+			if (in_countdown) {
+				if (kDown & KEY_B) {
+					s_auto_next_go = false;
+					p->quit = 1; ret = 0;
+					break;
+				}
+				if ((kDown & KEY_A) || osGetTime() - cd_t0 >= 5000) {
+					s_auto_next_go = true;
+					p->quit = 1; ret = 0;
+					break;
+				}
+			} else if (kDown & KEY_B) {
 				if (in_pages) { in_pages = false; }
 				else if (in_comments) { in_comments = false; }
 				else if (in_psettings) { in_psettings = false; }
 				else { p->quit = 1; ret = 0; break; }
 			}
-			bool do_pause = (kDown & KEY_A) != 0;
+			bool do_pause = (!in_countdown && (kDown & KEY_A) != 0);
 			if (s_suspend_req) {          /* HOME 挂起:只暂停,不切换 */
 				s_suspend_req = 0;
 				if (!p->pause) do_pause = true;
@@ -3057,8 +3297,8 @@ static int player_play_inner(const char *url, const char *title) {
 				}
 			}
 
-			double clock = (double)p->clock_ms / 1000.0;
-			s_player_clock_ms = p->clock_ms;
+			double clock = p->seek_offset_sec + (double)p->clock_ms / 1000.0;
+			s_player_clock_ms = (u32)(clock * 1000.0);
 
 			/* 时钟追上目标(或超时)后解除锁存 */
 			{	/* 解除条件必须是"时钟落到目标附近",不能是 >=:
@@ -3112,7 +3352,7 @@ static int player_play_inner(const char *url, const char *title) {
 				if (s_pref_danmaku)
 					dm_draw(dm_clock, eye == 0 ? dm_px : -dm_px);
 				if (s_pref_sub)
-					sub_draw((double)p->clock_ms / 1000.0);
+					sub_draw(clock);
 				if (dm_loading() && s_pref_danmaku) {
 					/* z 抬过弹幕(0.5),否则弹幕字会穿透提示框底 */
 					ui_rect_z(294, 3, 0.6f, 102, 23, C2D_Color32(0, 0, 0, 0x90));
@@ -3326,7 +3566,7 @@ static int player_play_inner(const char *url, const char *title) {
 				/* 和主设置页共用同一套列表控件:加一项只是往数组里加一行,
 				 * 不用重排布局。原来是四行两列的按钮网格,已经塞满 8 个。 */
 				enum { PS_3D, PS_SUB, PS_DMSZ, PS_SUBSZ, PS_ASPECT,
-				       PS_AREA, PS_SYNC, PS_DEBUG, PS_BACK, PS_N };
+				       PS_AREA, PS_SYNC, PS_AUTONEXT, PS_DEBUG, PS_BACK, PS_N };
 				static const char *sz3[3]  = { "小", "中", "大" };
 				static const char *area4[4] = { "全屏", "1/2", "1/4", "1/8" };
 				char sub_state[64];
@@ -3356,6 +3596,9 @@ static int player_play_inner(const char *url, const char *title) {
 					"解码跟不上时,在「画面连贯」\n和「音画对齐」之间取舍。\n\n"
 					"流畅优先:落后 400ms 才跳帧。\n同步优先:落后 150ms 就跳,\n"
 					"嘴型更准但跳得频繁。\n\n硬件解码时两者无差别。" };
+				rows[PS_AUTONEXT] = (UiRow){ "收藏夹连播",
+					s_pref_auto_next_fav ? "开" : "关",
+					"收藏夹视频播完后,\n是否 5 秒倒计时自动连播\n下一条有效视频。" };
 				rows[PS_DEBUG]  = (UiRow){ "调试台", NULL,
 					"全屏日志页。出问题时\n拍下来最有用。\n拖动滚动,双击退出。" };
 				rows[PS_BACK]   = (UiRow){ "返回", NULL, "回到播放控制。\nB 键同样可以。" };
@@ -3405,6 +3648,10 @@ static int player_play_inner(const char *url, const char *title) {
 					dm_set_area(s_dm_area);
 					break;
 				case PS_SYNC:  p->sync_mode = !p->sync_mode; break;
+				case PS_AUTONEXT:
+					s_pref_auto_next_fav = !s_pref_auto_next_fav;
+					settings_set("auto_next_fav", s_pref_auto_next_fav);
+					break;
 				case PS_DEBUG: want_console = true; break;
 				case PS_BACK:  in_psettings = false; break;
 				default: break;
@@ -3486,6 +3733,9 @@ static int player_play_inner(const char *url, const char *title) {
 					}
 					if (dragging && (kUp & KEY_TOUCH)) { /* 松手 → 提交跳转 */
 						dragging = false;
+						double max_seek = p->duration > 1.0 ? p->duration - 1.0 : 0.0;
+						if (drag_pos < 0.0) drag_pos = 0.0;
+						if (drag_pos > max_seek) drag_pos = max_seek;
 						if (!p->seek_req) {  /* 上次跳转还没处理完就忽略 */
 							p->seek_to = drag_pos;
 							__dmb();
@@ -3553,7 +3803,15 @@ static int player_play_inner(const char *url, const char *title) {
 				}
 				/* 这一行只放得下一条。没声音优先:3D 那条是"可以更好",
 				 * 静音是"东西没按预期工作",后者更需要解释 */
-				if (!p->audio_ok && p->audio_err[0])
+				if (in_countdown) {
+					u64 elapsed = osGetTime() - cd_t0;
+					int rem = (elapsed >= 5000) ? 0 : (int)((5000 - elapsed + 999) / 1000);
+					char cdbuf[200];
+					snprintf(cdbuf, sizeof(cdbuf), "%d秒后连播: %s", rem, cd_title);
+					ui_rect(10, 142, 300, 32, C2D_Color32(0x1E, 0x2A, 0x44, 0xF0));
+					ui_text_clipped(16, 144, UI_SHARP, UI_COL_WHITE, cdbuf, 288);
+					ui_text(16, 159, 0.42f, UI_COL_ACCENT, "A 立即播放   B 取消连播");
+				} else if (!p->audio_ok && p->audio_err[0])
 					ui_text(10, 146, UI_SHARP, UI_COL_ACCENT, p->audio_err);
 				else if (s_pref_3d != 0 && s_cur_qn < 32)
 					ui_text(10, 146, UI_SHARP, UI_COL_ACCENT,
@@ -3635,7 +3893,7 @@ static int player_play_inner(const char *url, const char *title) {
 					last_report = now;
 					s_rep_aid = s_meta_aid;
 					s_rep_cid = s_meta_cid;
-					s_rep_sec = (int)(p->clock_ms / 1000);
+					s_rep_sec = (int)clock;
 					__dmb();
 					s_rep_req = 1;
 				}
@@ -3688,7 +3946,23 @@ static int player_play_inner(const char *url, const char *title) {
 				         p->pause ? "暂停" : "继续",
 				         (unsigned long)p->clock_ms);
 			}
-			if (p->worker_done) { ret = p->ret; break; }
+			if (p->worker_done && !in_countdown) {
+				ret = p->ret;
+				if (ret == 0 && p->dbg_eof != 0 && s_page_pick < 0 &&
+				    !(s_pg_n > 1 && s_pg_cur + 1 < s_pg_n) &&
+				    s_pref_auto_next_fav && s_auto_next_cb &&
+				    !net_is_shutting_down() && !aptShouldClose() &&
+				    s_auto_next_cb(cd_title, sizeof(cd_title))) {
+					in_countdown = true;
+					cd_t0 = osGetTime();
+					p->pause = 1;
+					in_psettings = false;
+					in_pages = false;
+					in_comments = false;
+				} else {
+					break;
+				}
+			}
 		}
 
 		/* 退出顺序很重要:先置 quit 让所有等待循环解锁,
@@ -3766,6 +4040,7 @@ done:
 	s_ended_eof = (p->dbg_eof != 0) && (s_page_pick < 0) && (ret == 0);
 	ui_trace("playback end ret=%d eof=%d 自然结束=%d",
 	         ret, p->dbg_eof, (int)s_ended_eof);
+	s_meta_duration_ms = 0;
 	printf("playback end (%d)\n", ret);
 	return ret;
 }

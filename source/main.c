@@ -23,6 +23,7 @@
 #include "settings.h"
 #include "thumb.h"
 #include "subtitle.h"
+#include "vendor/qrcodegen.h"
 
 #define MAX_LIST 20
 
@@ -82,6 +83,8 @@ static char    s_fav_title[64] = "";
 static bool    s_fav_has_more = true;
 static bool    s_in_fav_pick = false;
 static int     s_fav_pick_sel = 0;
+static PlaylistContext s_playlist;
+static int     s_playlist_next_idx = -1;
 /* 名字以数字开头,所以宏名不能叫 3DANMU_VERSION(C 标识符不许数字打头) */
 #define APP_VERSION "1.2.0"
 
@@ -112,6 +115,7 @@ static const char *qn_name(int qn) { return qn == QN_480 ? "480P" : "360P"; }
 static int qn_next(int qn) { return qn == QN_480 ? QN_360 : QN_480; }
 static bool g_force_sw = false;     /* 设置:强制软解 */
 static bool s_in_settings = false;  /* 当前在设置页 */
+static bool s_want_login = false;   /* 从设置页触发扫码登录 */
 static bool s_debug_ui = false;
 
 /* 下屏 console 只支持 ASCII:log 打英文,中文状态只画在上屏 */
@@ -136,6 +140,7 @@ static const char *s_job_bvid;
 static int64_t s_job_cid;
 static char *s_job_url;
 static int s_job_qn;
+static int64_t s_job_timelength_ms;
 
 static int pagelist_job(void *u) {
 	(void)u;
@@ -143,7 +148,8 @@ static int pagelist_job(void *u) {
 }
 static int playurl_job(void *u) {
 	(void)u;
-	return bili_get_play_url(s_job_bvid, s_job_cid, s_job_qn, s_job_url, 2048);
+	return bili_get_play_url_ex(s_job_bvid, s_job_cid, s_job_qn,
+	                            s_job_url, 2048, &s_job_timelength_ms);
 }
 
 /* 列表拉取的实体。放到后台线程上跑,主线程照常画帧 —— 直接在主线程调
@@ -387,7 +393,8 @@ typedef struct {
 
 static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act) {
 	ui_begin_bottom();
-	ui_text(10, 4, UI_SHARP, UI_COL_TEXT, bili_logged_in() ? "中转已就绪" : "已就绪");
+	ui_text(10, 4, UI_SHARP, UI_COL_TEXT,
+	        bili_logged_in() ? "已登录(X切换)" : "未登录(X扫码)");
 	if (s_count == 0)
 		ui_text(108, 4, UI_SHARP, UI_COL_ACCENT, "加载失败?按 A 重试");
 	{	/* 底部状态条:在做什么 + 总进度 */
@@ -456,7 +463,7 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
  * 说明文字要**预先折好行**:上屏可用宽度 384px,汉字在清晰档约 18px 一个,
  * 一行放得下 20 个左右。自动折行要按字宽逐字量,而这些文字是写死的,
  * 写的时候折一次比每帧算一次划算。 */
-enum { SET_DANMAKU, SET_QN, SET_DECODE, SET_CACHE, SET_DEBUG, SET_BACK, SET_N };
+enum { SET_DANMAKU, SET_QN, SET_DECODE, SET_CACHE, SET_LOGIN, SET_DEBUG, SET_BACK, SET_N };
 
 static void settings_rows(UiRow *r, char *cachebuf, size_t cbn) {
 	if (thumb_cache_clearing())
@@ -477,6 +484,8 @@ static void settings_rows(UiRow *r, char *cachebuf, size_t cbn) {
 	r[SET_CACHE]   = (UiRow){ "封面缓存", cachebuf,
 		"列表封面存在 SD 卡上,\n下次遇到同一个视频就不用\n重新下载。\n"
 		"点一下清空;超过 100MB\n也会自动清。" };
+	r[SET_LOGIN]   = (UiRow){ "扫码登录", bili_logged_in() ? "已登录" : "未登录",
+		"用手机 B 站 App 扫码登录。\n登录成功后凭据自动同步到\n中转服务端,无需手动导出。" };
 	r[SET_DEBUG]   = (UiRow){ "调试台", NULL,
 		"切到全屏日志页。\n记录最近 400 行:网络请求、\n解码状态、错误码。\n"
 		"出问题时把它拍下来,\n比任何文字描述都有用。\n手指拖动滚动,双击退出。" };
@@ -517,6 +526,10 @@ static void draw_settings(bool touched, bool holding, bool released,
 	case SET_CACHE:
 		/* 【异步】目录里可能有几万个文件,同步删会把界面冻住 */
 		thumb_cache_clear_async();
+		break;
+	case SET_LOGIN:
+		s_in_settings = false;
+		s_want_login = true;
 		break;
 	case SET_DEBUG:
 		/* 帧结束后再切:当帧内切会被 GPU 覆盖成花屏 */
@@ -687,6 +700,116 @@ static void busy_frame(const char *msg) {
 }
 
 
+static char s_qr_url[512];
+static char s_qr_key[64];
+static int  s_qr_code;
+
+static int qr_gen_job(void *u) {
+	(void)u;
+	return bili_qr_generate(s_qr_url, sizeof(s_qr_url), s_qr_key, sizeof(s_qr_key));
+}
+static int qr_poll_job(void *u) {
+	(void)u;
+	return bili_qr_poll(s_qr_key, &s_qr_code);
+}
+
+static void do_login(void) {
+	thumb_stop();
+	s_busy_minimal = false;
+	if (run_bg(qr_gen_job, NULL, "获取二维码中") != 0) {
+		if (!s_job_cancelled)
+			snprintf(s_busy, sizeof(s_busy), "获取二维码失败:%s", bili_last_error());
+		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		return;
+	}
+	uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
+	uint8_t tmp[qrcodegen_BUFFER_LEN_MAX];
+	if (!qrcodegen_encodeText(s_qr_url, tmp, qr, qrcodegen_Ecc_MEDIUM,
+	                          1, 10, qrcodegen_Mask_AUTO, true)) {
+		snprintf(s_busy, sizeof(s_busy), "二维码生成失败");
+		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		return;
+	}
+	s_busy[0] = 0;
+
+	const char *msg = "请使用手机 B 站客户端扫描二维码";
+	bool expired = false;
+	u64 last_poll = 0;
+	AsyncJob pjob = { qr_poll_job, NULL, 0, -1 };
+	Thread pth = NULL;
+
+	while (aptMainLoop()) {
+		hidScanInput();
+		u32 kd = hidKeysDown();
+		if ((kd & KEY_B) || net_is_shutting_down() || aptShouldClose()) {
+			if (pth) {
+				net_cancel_streams();
+				thread_reap(&pth, 5000000000ULL, "qr poll");
+			}
+			set_status("已取消登录", "login cancelled");
+			break;
+		}
+		if (expired && (kd & KEY_X) && !pth) {
+			if (run_bg(qr_gen_job, NULL, "刷新二维码中") == 0 &&
+			    qrcodegen_encodeText(s_qr_url, tmp, qr, qrcodegen_Ecc_MEDIUM,
+			                         1, 10, qrcodegen_Mask_AUTO, true)) {
+				expired = false;
+				msg = "请使用手机 B 站客户端扫描二维码";
+				last_poll = osGetTime();
+			} else {
+				msg = "二维码刷新失败，按 X 重试或 B 退出";
+			}
+		}
+
+		/* 收割已完成的轮询线程 */
+		if (pth && pjob.done) {
+			thread_reap(&pth, 5000000000ULL, "qr poll");
+			if (pjob.ret == 0) {
+				if (s_qr_code == 0) {
+					snprintf(s_busy, sizeof(s_busy), "登录成功，已同步至服务端");
+					set_status("登录成功，已同步至服务端", "login OK (synced)");
+					if (s_mode == MODE_FAV) {
+						enter_fav_picker();
+					} else if (s_count > 0 && !net_is_shutting_down()) {
+						thumb_start(s_list, s_count);
+					}
+					return;
+				} else if (s_qr_code == 86090) {
+					msg = "已扫码，请在手机上确认登录";
+				} else if (s_qr_code == 86038) {
+					expired = true;
+					msg = "二维码已过期，按 X 键刷新";
+				} else if (s_qr_code == 86101) {
+					msg = "请使用手机 B 站客户端扫描二维码";
+				}
+			}
+		}
+
+		/* 每 2 秒异步轮询一次扫码状态 */
+		u64 now = osGetTime();
+		if (!expired && !pth && now - last_poll >= 2000) {
+			last_poll = now;
+			pjob.done = 0;
+			pjob.ret = -1;
+			static const int cores[] = { 2, 3, -2 };
+			for (int i = 0; i < 3 && !pth; i++)
+				pth = threadCreate(async_job_thread, &pjob, 16 * 1024, 0x31, cores[i], false);
+		}
+
+		ui_begin();
+		ui_text(112, 6, UI_SHARP, UI_COL_TEXT, "手机 B 站 App 扫码登录");
+		ui_qr(qr, 200, 114, 4);
+		float mw = ui_text_width(msg, UI_SHARP);
+		ui_text(200.0f - mw / 2.0f, 206, UI_SHARP,
+		        expired ? UI_COL_ACCENT : UI_COL_DIM, msg);
+		ui_begin_bottom();
+		ui_text(16, 80, UI_SHARP, UI_COL_TEXT, "扫码完成后凭据会自动同步至中转服务端。");
+		ui_text(16, 110, UI_SHARP, UI_COL_DIM, expired ? "按 X 重新生成二维码   按 B 取消" : "按 B 取消返回");
+		ui_end();
+	}
+	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+}
+
 /* 分P 一行的显示文本:"P3  标题"(没标题就只有 "P3") */
 static void page_label(const BiliPage *pg, char *out, size_t n) {
 	if (pg->title[0]) snprintf(out, n, "P%d  %s", pg->page, pg->title);
@@ -756,6 +879,9 @@ static void play_stream(BiliVideo *v, int64_t cid, const char *disp_title) {
 		return;
 	}
 	player_set_meta(v->aid, cid, v->bvid);
+	if (s_job_timelength_ms <= 0 && v->duration > 0)
+		s_job_timelength_ms = (int64_t)v->duration * 1000;
+	player_set_duration_ms(s_job_timelength_ms);
 	/* 【每次开播都从存档重读弹幕开关】播放页里也能开关弹幕,而那个改动
 	 * 落在 player.c 的静态变量上,main.c 的 g_danmaku 并不知道。
 	 * 不重读的话,这里会拿一个过期的值把用户刚才的选择覆盖掉。
@@ -775,9 +901,58 @@ static void play_stream(BiliVideo *v, int64_t cid, const char *disp_title) {
 	sub_free();
 }
 
+static bool playlist_next_cb(char *title_out, size_t n) {
+	if (!s_playlist.active) return false;
+	for (int i = s_playlist.current_index + 1; i < s_playlist.count; i++) {
+		if (s_playlist.items[i].bvid[0] && s_playlist.items[i].title[0]) {
+			s_playlist_next_idx = i;
+			snprintf(title_out, n, "%s", s_playlist.items[i].title);
+			return true;
+		}
+	}
+	if (s_playlist.has_more) {
+		BiliVideo next_items[PLAYLIST_PAGE_MAX];
+		int next_cnt = 0;
+		bool next_more = false;
+		if (bili_fav_list(s_playlist.media_id, s_playlist.current_page + 1,
+		                  next_items, PLAYLIST_PAGE_MAX, &next_cnt, &next_more) == 0 &&
+		    next_cnt > 0) {
+			s_playlist.current_page++;
+			s_playlist.has_more = next_more;
+			s_playlist.count = next_cnt;
+			s_playlist.current_index = -1;
+			memcpy(s_playlist.items, next_items, sizeof(BiliVideo) * (size_t)next_cnt);
+			memcpy(s_list, next_items, sizeof(BiliVideo) * (size_t)next_cnt);
+			s_count = next_cnt;
+			s_page = s_playlist.current_page;
+			s_fav_has_more = next_more;
+			s_page_end = next_more ? 0 : s_page;
+			s_playlist_next_idx = 0;
+			snprintf(title_out, n, "%s", s_playlist.items[0].title);
+			return true;
+		}
+	}
+	return false;
+}
+
 static void play_selected(void) {
 	if (s_sel >= s_count) return;
-	BiliVideo *v = &s_list[s_sel];
+	if (s_mode == MODE_FAV) {
+		s_playlist.active = true;
+		s_playlist.media_id = s_fav_media_id;
+		s_playlist.current_page = s_page;
+		s_playlist.has_more = s_fav_has_more;
+		s_playlist.count = s_count;
+		s_playlist.current_index = s_sel;
+		memcpy(s_playlist.items, s_list, sizeof(BiliVideo) * (size_t)s_count);
+	} else {
+		s_playlist.active = false;
+	}
+	s_playlist_next_idx = -1;
+	BiliVideo *v = s_playlist.active ? &s_playlist.items[s_playlist.current_index] : &s_list[s_sel];
+	thumb_stop();
+
+	for (;;) {
 
 	/* 第一件事:停掉封面下载线程。
 	 * 它们是唯一绕过 net 串行锁的请求(net_get_img),留着的话
@@ -785,8 +960,6 @@ static void play_selected(void) {
 	 * 3DS httpc 在这种压力下会把响应张冠李戴 —— 实测症状就是
 	 * "第一次进某视频字幕是别的视频的,退出等一会儿再进就正常"
 	 * (等的那会儿封面刚好下完,并发消失) */
-	thumb_stop();
-
 	if (v->cid == 0) {
 		set_status("获取视频信息...", "fetching cid...");
 		busy_frame("获取视频信息...");
@@ -800,6 +973,7 @@ static void play_selected(void) {
 			         (why && why[0]) ? why : "获取 cid 失败");
 			set_status(msg, "get cid failed (see console)");
 			snprintf(s_busy, sizeof(s_busy), "%s", msg);  /* 状态条留原因 */
+			s_busy_minimal = false;
 			return;
 		}
 	}
@@ -870,6 +1044,19 @@ static void play_selected(void) {
 		play_stream(v, v->cid, v->title);
 	}
 	player_set_pages(NULL, NULL, 0, 0);
+	if (player_take_auto_next() && s_playlist.active &&
+	    s_playlist_next_idx >= 0 && s_playlist_next_idx < s_playlist.count &&
+	    !net_is_shutting_down() && !aptShouldClose()) {
+		s_playlist.current_index = s_playlist_next_idx;
+		s_sel = s_playlist.current_index;
+		s_playlist_next_idx = -1;
+		v = &s_playlist.items[s_playlist.current_index];
+		s_busy_minimal = true;
+		continue;
+	}
+	s_busy_minimal = false;
+	break;
+	}
 
 	/* 【系统正在关我们时别再启动封面下载】否则刚被掐掉的两个 loader 线程
 	 * 立刻又被拉起来,接着 thumb_exit 还得把它们收一遍 —— 白白拖长
@@ -937,6 +1124,7 @@ int main(void) {
 	ime_init();   /* 加载拼音词库(约 1MB,失败则输入退化为英文) */
 	/* 开流阶段沿用列表页那一屏,状态写在状态条上(见 player.h) */
 	player_set_busy_cb(busy_frame);
+	player_set_auto_next_cb(playlist_next_cb);
 
 	/* 机型默认:New3DS 480P(有 MVD 硬解),老 3DS 360P(只能软解) */
 	{
@@ -1113,6 +1301,7 @@ int main(void) {
 			s_page = 1;
 			load_list();
 		}
+		if (kDown & KEY_X) do_login();
 		if (kDown & KEY_Y) do_search();
 		if (kDown & KEY_A) {
 			if (s_count == 0) {   /* 列表为空(如启动时没网):A = 重试 */
@@ -1187,6 +1376,7 @@ int main(void) {
 		if (act.refresh) {
 			load_list();
 		}
+		if (s_want_login) { s_want_login = false; do_login(); }
 		if (act.settings) { s_in_settings = true; ui_list_reset(); }
 		if (act.popular) {
 			s_hl_mode = -1;
@@ -1197,13 +1387,18 @@ int main(void) {
 			if (s_mode != MODE_RECOMMEND) { s_mode = MODE_RECOMMEND; s_page = 1; load_list(); }
 		}
 		if (act.hist) {
-			s_mode = MODE_HISTORY;
-			s_page = 1;
-			load_list();
+			if (!bili_logged_in()) do_login();
+			if (bili_logged_in()) {
+				s_mode = MODE_HISTORY;
+				s_page = 1;
+				load_list();
+			}
 			s_hl_mode = -1;
 		}
 		if (act.fav) {
-			enter_fav_picker();
+			if (!bili_logged_in()) do_login();
+			if (bili_logged_in()) enter_fav_picker();
+			else s_hl_mode = -1;
 		}
 	}
 

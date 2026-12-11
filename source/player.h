@@ -22,6 +22,11 @@ int  player_take_page_pick(void);
  * 多 P 视频据此决定要不要自动连播下一集。 */
 bool player_ended_naturally(void);
 
+/* 收藏夹自动连播开关(持久化)与下一集回调 */
+bool player_auto_next_fav(void);
+void player_set_auto_next_cb(bool (*cb)(char *title_out, size_t n));
+bool player_take_auto_next(void);
+
 /* 开流阶段(连接 / 载入)会阻塞几秒。播放器自己不知道该画什么界面 ——
  * 那时候还没有画面,而列表页在 main.c 手里。所以由调用方注册一个
  * 「画一帧忙碌状态」的回调:沿用原来那一屏,只在状态条上写在做什么。
@@ -35,6 +40,8 @@ void player_prefs_init(void);
 
 /* 当前视频元数据(发弹幕要用 aid+cid) */
 void player_set_meta(int64_t aid, int64_t cid, const char *bvid);
+/* 传入接口侧获知的视频总时长(毫秒),供无时长头部的实时流显示与拖动进度条 */
+void player_set_duration_ms(int64_t ms);
 /* 登录回调:发弹幕时未登录则调用(阻塞直到登录流程结束),
  * 返回最终是否已登录 */
 void player_set_login_cb(bool (*cb)(void));
