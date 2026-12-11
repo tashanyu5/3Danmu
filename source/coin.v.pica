@@ -65,8 +65,10 @@
 
 	; Accumulate color = matAmbient + matDiffuse * diff + matSpec * spec
 	mov r5, matAmbient
-	mad r5, matDiffuse, r4.x, r5
-	mad r5, matSpec, r4.z, r5
+	mul r6, matDiffuse, r4.x
+	add r5, r5, r6
+	mul r6, matSpec, r4.z
+	add r5, r5, r6
 	min r5, c0.y, r5
 	mov r5.w, c0.y
 	mov outcol, r5
