@@ -89,7 +89,7 @@ static void atlas_sub_init(int id, int x, int y, int w, int h) {
 
 static void atlas_init(void) {
 	if (s_atlas_ok) return;
-	if (!C3D_TexInit(&s_atlas_tex, UI_ATLAS_W, UI_ATLAS_H, GPU_RGBA4444))
+	if (!C3D_TexInit(&s_atlas_tex, UI_ATLAS_W, UI_ATLAS_H, GPU_RGBA4))
 		return;
 	C3D_TexUpload(&s_atlas_tex, s_ui_atlas_rgba4444);
 	C3D_TexSetFilter(&s_atlas_tex, GPU_NEAREST, GPU_NEAREST);
