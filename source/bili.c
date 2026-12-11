@@ -4,6 +4,12 @@
 #include <time.h>
 #include <zlib.h>
 #include "bili.h"
+
+static const char *relay_url(char *buf, size_t n, const char *path) {
+	snprintf(buf, n, "%s%s", net_relay_url(), path);
+	return buf;
+}
+
 #include "net.h"
 #include "ui.h"
 #include "jsonx.h"
@@ -66,6 +72,7 @@ static Json *api_get(const char *url, char **body_out) {
 	return api_get_ref(url, NULL, body_out);
 }
 static Json *api_get_ref(const char *url, const char *referer, char **body_out) {
+	if (!net_has_relay()) { snprintf(s_last_err, sizeof(s_last_err), "未配置中转服务器"); return NULL; }
 	HttpResponse res;
 	s_last_err[0] = 0;
 	if (net_get_ref(url, referer, &res) != 0) {
@@ -142,7 +149,8 @@ static int fetch_buvid(void) {
 	}
 	if (net_get_cookie("buvid3")) return 0;
 	char *body = NULL;
-	Json *j = api_get(RELAY_BASE "/api/x/frontend/finger/spi", &body);
+	char rbuf[320];
+	Json *j = api_get(relay_url(rbuf, sizeof(rbuf), "/api/x/frontend/finger/spi"), &body);
 	if (!j) return -1;
 	char b3[80] = {0}, b4[120] = {0};
 	json_get_str(j, -1, "data.b_3", b3, sizeof(b3));
@@ -287,9 +295,10 @@ static int fetch_buvid_fp(void) {
 	}
 	snprintf(body + o, sizeof(body) - o, "\"}");
 
+	char rbuf[320];
 	HttpResponse res;
 	int r = net_post_json(
-		RELAY_BASE "/api/x/internal/gaia-gateway/ExClimbWuzhi",
+		relay_url(rbuf, sizeof(rbuf), "/api/x/internal/gaia-gateway/ExClimbWuzhi"),
 		body, &res);
 	if (r == 0) {
 		/* HTTP 200 **不等于**注册成功:payload 不合规时网关照样回 200,
@@ -313,7 +322,9 @@ static int fetch_buvid_fp(void) {
 /* nav 接口:同时拿 WBI key 和登录态 */
 static int fetch_nav(void) {
 	HttpResponse res;
-	if (net_get(RELAY_BASE "/api/x/web-interface/nav", &res) != 0)
+	if (!net_has_relay()) return -1;
+	char rbuf[320];
+	if (net_get(relay_url(rbuf, sizeof(rbuf), "/api/x/web-interface/nav"), &res) != 0)
 		return -1;
 	if (res.status != 200 || !res.data) { net_response_free(&res); return -1; }
 	Json *j = json_parse(res.data, res.len);
@@ -380,13 +391,15 @@ static void fix_pic_url(char *pic, size_t n) {
 	} else if (!strncmp(pic, "https://", 8)) {
 		rest = pic + 8;
 	} else if (!strncmp(pic, "http://", 7)) {
-		if (!strncmp(pic, RELAY_BASE "/", sizeof(RELAY_BASE)))
+		const char *rb = net_relay_url(); size_t rbl = strlen(rb);
+		if (rbl > 0 && !strncmp(pic, rb, rbl) && pic[rbl] == '/')
 			return;
 		rest = pic + 7;
 	}
 	if (!rest || !rest[0]) return;
 	char tmp[600];
-	int w = snprintf(tmp, sizeof(tmp), RELAY_BASE "/img/%s", rest);
+	const char *rb = net_relay_url(); if (!rb[0]) return;
+	int w = snprintf(tmp, sizeof(tmp), "%s/img/%s", rb, rest);
 	if (w > 0 && (size_t)w < n)
 		memcpy(pic, tmp, (size_t)w + 1);
 }
@@ -434,8 +447,7 @@ int bili_comments(int64_t aid, int page, BiliComment *out, int max, int *count) 
 	i64_to_str(aid, oid);
 	snprintf(pn, sizeof(pn), "%d", page < 1 ? 1 : page);
 	char url[192];
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/v2/reply?type=1&oid=%s&pn=%s&ps=20&sort=1",
+	snprintf(url, sizeof(url), "%s/api/x/v2/reply?type=1&oid=%s&pn=%s&ps=20&sort=1", net_relay_url(),
 	         oid, pn);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -478,8 +490,7 @@ int bili_recommend(int page, BiliVideo *out, int max, int *count) {
 	             query, sizeof(query)) != 0)
 		return -1;
 	char url[640];
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/web-interface/wbi/index/top/feed/rcmd?%s",
+	snprintf(url, sizeof(url), "%s/api/x/web-interface/wbi/index/top/feed/rcmd?%s", net_relay_url(),
 	         query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -516,8 +527,7 @@ int bili_recommend(int page, BiliVideo *out, int max, int *count) {
 int bili_history(int page, BiliVideo *out, int max, int *count) {
 	*count = 0;
 	char url[192];
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/v2/history?pn=%d&ps=20", page);
+	snprintf(url, sizeof(url), "%s/api/x/v2/history?pn=%d&ps=20", net_relay_url(), page);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -546,8 +556,7 @@ int bili_fav_folders(BiliFavFolder *out, int max, int *count) {
 	}
 	char midstr[24], url[224];
 	i64_to_str(s_mid, midstr);
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/v3/fav/folder/created/list-all?up_mid=%s",
+	snprintf(url, sizeof(url), "%s/api/x/v3/fav/folder/created/list-all?up_mid=%s", net_relay_url(),
 	         midstr);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -582,8 +591,8 @@ int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
 	char fidstr[24], url[256];
 	i64_to_str(media_id, fidstr);
 	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/v3/fav/resource/list?"
-	         "media_id=%s&pn=%d&ps=20&platform=web", fidstr, page);
+	         "%s/api/x/v3/fav/resource/list?"
+	         "media_id=%s&pn=%d&ps=20&platform=web", net_relay_url(), fidstr, page);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -636,8 +645,7 @@ int bili_fav(int page, BiliVideo *out, int max, int *count) {
 int bili_popular(int page, BiliVideo *out, int max, int *count) {
 	*count = 0;
 	char url[256];
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/web-interface/popular?ps=20&pn=%d", page);
+	snprintf(url, sizeof(url), "%s/api/x/web-interface/popular?ps=20&pn=%d", net_relay_url(), page);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -658,7 +666,8 @@ int bili_popular(int page, BiliVideo *out, int max, int *count) {
 int bili_toview(int page, BiliVideo *out, int max, int *count) {
 	*count = 0;
 	char *body = NULL;
-	Json *j = api_get(RELAY_BASE "/api/x/v2/history/toview", &body);
+	char rbuf[320];
+	Json *j = api_get(relay_url(rbuf, sizeof(rbuf), "/api/x/v2/history/toview"), &body);
 	if (!j) return -1;
 
 	int arr = json_find(j, -1, "data.list");
@@ -725,8 +734,7 @@ static int search_web(const char *keyword, int page, BiliVideo *out, int max,
 	             query, sizeof(query)) != 0)
 		return -1;
 	char url[1800];
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/web-interface/wbi/search/type?%s", query);
+	snprintf(url, sizeof(url), "%s/api/x/web-interface/wbi/search/type?%s", net_relay_url(), query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -787,8 +795,7 @@ int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *cou
 		return -1;
 
 	char url[1800];
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/app/x/v2/search?%s", query);
+	snprintf(url, sizeof(url), "%s/app/x/v2/search?%s", net_relay_url(), query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -887,11 +894,9 @@ static int get_cid_webview(const char *bvid, int64_t *cid, int64_t *aid) {
 	char url[256];
 	printf("cid query id=%s\n", bvid);
 	if (bvid[0] == 'a' && bvid[1] == 'v')
-		snprintf(url, sizeof(url),
-		         RELAY_BASE "/api/x/web-interface/view?aid=%s", bvid + 2);
+		snprintf(url, sizeof(url), "%s/api/x/web-interface/view?aid=%s", net_relay_url(), bvid + 2);
 	else
-		snprintf(url, sizeof(url),
-		         RELAY_BASE "/api/x/web-interface/view?bvid=%s", bvid);
+		snprintf(url, sizeof(url), "%s/api/x/web-interface/view?bvid=%s", net_relay_url(), bvid);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -906,11 +911,9 @@ static int get_cid_webview(const char *bvid, int64_t *cid, int64_t *aid) {
 static int get_cid_pagelist(const char *bvid, int64_t *cid) {
 	char url[256];
 	if (bvid[0] == 'a' && bvid[1] == 'v')
-		snprintf(url, sizeof(url),
-		         RELAY_BASE "/api/x/player/pagelist?aid=%s", bvid + 2);
+		snprintf(url, sizeof(url), "%s/api/x/player/pagelist?aid=%s", net_relay_url(), bvid + 2);
 	else
-		snprintf(url, sizeof(url),
-		         RELAY_BASE "/api/x/player/pagelist?bvid=%s", bvid);
+		snprintf(url, sizeof(url), "%s/api/x/player/pagelist?bvid=%s", net_relay_url(), bvid);
 	printf("GET %.80s\n", url);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
@@ -937,7 +940,7 @@ static int get_cid_appview(const char *bvid, int64_t *cid, int64_t *aid) {
 	char query[512];
 	if (app_sign(keys, vals, 6, query, sizeof(query)) != 0) return -1;
 	char url[640];
-	snprintf(url, sizeof(url), RELAY_BASE "/app/x/v2/view?%s", query);
+	snprintf(url, sizeof(url), "%s/app/x/v2/view?%s", net_relay_url(), query);
 	char *body = NULL;
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
@@ -1004,8 +1007,7 @@ int bili_pagelist(const char *bvid, BiliPage *out, int max, int *count) {
 	char *body = NULL;
 	Json *j;
 
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/player/pagelist?%s=%s",
+	snprintf(url, sizeof(url), "%s/api/x/player/pagelist?%s=%s", net_relay_url(),
 	         is_av ? "aid" : "bvid", is_av ? bvid + 2 : bvid);
 	printf("GET %.80s\n", url);
 	j = api_get(url, &body);
@@ -1021,8 +1023,7 @@ int bili_pagelist(const char *bvid, BiliPage *out, int max, int *count) {
 	}
 
 	printf("pagelist failed, trying view.pages\n");
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/web-interface/view?%s=%s",
+	snprintf(url, sizeof(url), "%s/api/x/web-interface/view?%s=%s", net_relay_url(),
 	         is_av ? "aid" : "bvid", is_av ? bvid + 2 : bvid);
 	j = api_get(url, &body);
 	if (!j) return -1;
@@ -1078,8 +1079,7 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 			if (wbi_sign(aid ? k : k2, aid ? val : v2, nk, s_mixin,
 			             net_now(), query, sizeof(query)) != 0)
 				continue;
-			snprintf(url, sizeof(url),
-			         RELAY_BASE "/api/x/player/wbi/v2?%s", query);
+			snprintf(url, sizeof(url), "%s/api/x/player/wbi/v2?%s", net_relay_url(), query);
 			printf("sub: try1 wbi+aid+pageref\n");
 			j = api_get_ref(url, ref, &body);
 		} else if (v == 2) {
@@ -1088,13 +1088,11 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 			if (wbi_sign(k, val, 4, s_mixin, net_now(),
 			             query, sizeof(query)) != 0)
 				continue;
-			snprintf(url, sizeof(url),
-			         RELAY_BASE "/api/x/player/wbi/v2?%s", query);
+			snprintf(url, sizeof(url), "%s/api/x/player/wbi/v2?%s", net_relay_url(), query);
 			printf("sub: try2 wbi plain\n");
 			j = api_get(url, &body);
 		} else {
-			snprintf(url, sizeof(url),
-			         RELAY_BASE "/api/x/player/v2?bvid=%s&cid=%s",
+			snprintf(url, sizeof(url), "%s/api/x/player/v2?bvid=%s&cid=%s", net_relay_url(),
 			         bvid, cidstr);
 			printf("sub: try3 legacy\n");
 			j = api_get(url, &body);
@@ -1241,7 +1239,9 @@ int bili_report_history(int64_t aid, int64_t cid, int progress_s) {
 	const char *keys[] = { "aid", "cid", "progress", "platform", "csrf" };
 	const char *vals[] = { aidstr, cidstr, progstr, "web", csrf };
 	HttpResponse res;
-	if (net_post_fields(RELAY_BASE "/api/x/v2/history/report",
+	if (!net_has_relay()) return -1;
+	char rbuf[320];
+	if (net_post_fields(relay_url(rbuf, sizeof(rbuf), "/api/x/v2/history/report"),
 	                    keys, vals, 5, &res) != 0)
 		return -1;
 	int rc = -1;
@@ -1294,7 +1294,9 @@ int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
 	printf("dm post: oid=%s aid=%s prog=%d len=%d\n",
 	       cidstr, aidstr, progress_ms, (int)strlen(msg));
 	HttpResponse res;
-	if (net_post_fields(RELAY_BASE "/api/x/v2/dm/post",
+	if (!net_has_relay()) return -1;
+	char rbuf[320];
+	if (net_post_fields(relay_url(rbuf, sizeof(rbuf), "/api/x/v2/dm/post"),
 	                    keys, vals, 12, &res) != 0) {
 		snprintf(s_last_err, sizeof(s_last_err),
 		         "网络失败 step%d", g_net_last_step);
@@ -1433,8 +1435,7 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 		const char *vals[] = { is_av ? bvid + 2 : bvid, cidstr, qnstr, "1", "0", "0" };
 		char query[2048];
 		if (wbi_sign(keys, vals, 6, s_mixin, net_now(), query, sizeof(query)) == 0) {
-			snprintf(url, sizeof(url),
-			         RELAY_BASE "/api/x/player/wbi/playurl?%s", query);
+			snprintf(url, sizeof(url), "%s/api/x/player/wbi/playurl?%s", net_relay_url(), query);
 			u64 t0 = osGetTime();
 			j = api_get(url, &body);
 			ui_trace("playurl 一级(wbi): %s %dms %s", j ? "有响应" : "失败",
@@ -1459,9 +1460,9 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 	/* 2) 退回 html5 免登录接口 */
 	printf("wbi playurl failed, trying html5...\n");
 	snprintf(url, sizeof(url),
-	         RELAY_BASE "/api/x/player/playurl?"
+	         "%s/api/x/player/playurl?"
 	         "%s=%s&cid=%s&qn=%d&type=mp4&platform=html5&high_quality=1",
-	         is_av ? "avid" : "bvid", is_av ? bvid + 2 : bvid, cidstr, qn);
+	         net_relay_url(), is_av ? "avid" : "bvid", is_av ? bvid + 2 : bvid, cidstr, qn);
 	printf("GET %.90s\n", url);
 	body = NULL;
 	{
@@ -1497,8 +1498,7 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 		                       "android", "android", qnstr, ts };
 		char query[1024];
 		if (app_sign(keys, vals, 9, query, sizeof(query)) != 0) return -1;
-		snprintf(url, sizeof(url),
-		         RELAY_BASE "/app/x/playurl?%s", query);
+		snprintf(url, sizeof(url), "%s/app/x/playurl?%s", net_relay_url(), query);
 		body = NULL;
 		j = api_get(url, &body);
 		if (!j) return -1;
@@ -1515,7 +1515,8 @@ int bili_qr_generate(char *qr_url, size_t un, char *qrcode_key, size_t kn) {
 	qr_url[0] = 0;
 	qrcode_key[0] = 0;
 	char *body = NULL;
-	Json *j = api_get(RELAY_BASE "/passport/x/passport-login/web/qrcode/generate", &body);
+	char rbuf[320];
+	Json *j = api_get(relay_url(rbuf, sizeof(rbuf), "/passport/x/passport-login/web/qrcode/generate"), &body);
 	if (!j) return -1;
 	bool ok = json_get_str(j, -1, "data.url", qr_url, un) &&
 	          json_get_str(j, -1, "data.qrcode_key", qrcode_key, kn);
@@ -1527,8 +1528,7 @@ int bili_qr_generate(char *qr_url, size_t un, char *qrcode_key, size_t kn) {
 int bili_qr_poll(const char *qrcode_key, int *code) {
 	*code = -1;
 	char url[256];
-	snprintf(url, sizeof(url),
-	         RELAY_BASE "/passport/x/passport-login/web/qrcode/poll?qrcode_key=%s",
+	snprintf(url, sizeof(url), "%s/passport/x/passport-login/web/qrcode/poll?qrcode_key=%s", net_relay_url(),
 	         qrcode_key);
 	char *body = NULL;
 	Json *j = api_get(url, &body);

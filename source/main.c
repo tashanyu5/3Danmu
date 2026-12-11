@@ -24,6 +24,7 @@
 #include "thumb.h"
 #include "subtitle.h"
 #include "coin3d.h"
+#include "docs.h"
 #include "vendor/qrcodegen.h"
 
 #define MAX_LIST 20
@@ -117,6 +118,8 @@ static int qn_next(int qn) { return qn == QN_480 ? QN_360 : QN_480; }
 static bool g_force_sw = false;     /* 设置:强制软解 */
 static bool s_in_settings = false;  /* 当前在设置页 */
 static bool s_want_login = false;   /* 从设置页触发扫码登录 */
+static bool s_want_relay_menu = false;
+static bool s_show_first_guide = false;
 static bool s_debug_ui = false;
 
 /* 下屏 console 只支持 ASCII:log 打英文,中文状态只画在上屏 */
@@ -396,7 +399,7 @@ static void draw_list(void) {
 }
 
 typedef struct {
-	bool refresh, settings, hist, fav, popular, recommend, toview, login;
+	bool refresh, settings, hist, fav, popular, recommend, toview, login, relay;
 } ListActions;
 
 static void draw_menu_card(float x, float y, float w, float h, int spr,
@@ -419,19 +422,26 @@ static void draw_menu_card(float x, float y, float w, float h, int spr,
 static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act) {
 	ui_begin_bottom();
 
-	/* 顶栏:小电视图标 + 登录状态 + 圆角[刷新]按钮 */
+	/* 顶栏:小电视图标 + 未配置提醒/登录状态 + 圆角[刷新]按钮 */
 	ui_draw_sprite(UI_SPR_MINI_TV, 10.0f, 6.0f, 0.50f, 0, 1.0f, 1.0f);
-	char login_buf[96];
-	const char *uname = bili_username();
-	if (bili_logged_in())
-		snprintf(login_buf, sizeof(login_buf), "已登录: %s", uname ? uname : "中转就绪");
-	else
-		snprintf(login_buf, sizeof(login_buf), "未登录(点此扫码)");
-	ui_text_clipped(30.0f, 5.0f, UI_SHARP,
-	                bili_logged_in() ? UI_COL_TEXT : UI_COL_ACCENT,
-	                login_buf, 222.0f);
-	if (touched && tx >= 8.0f && tx < 252.0f && ty >= 2.0f && ty < 26.0f)
-		act->login = true;
+	if (!net_has_relay()) {
+		ui_text_clipped(30.0f, 5.0f, UI_SHARP, UI_COL_ACCENT,
+		                "未配置中转服务器（点击设置）", 222.0f);
+		if (touched && tx >= 8.0f && tx < 252.0f && ty >= 2.0f && ty < 26.0f)
+			act->relay = true;
+	} else {
+		char login_buf[96];
+		const char *uname = bili_username();
+		if (bili_logged_in())
+			snprintf(login_buf, sizeof(login_buf), "已登录: %s", uname ? uname : "中转就绪");
+		else
+			snprintf(login_buf, sizeof(login_buf), "未登录(点此扫码)");
+		ui_text_clipped(30.0f, 5.0f, UI_SHARP,
+		                bili_logged_in() ? UI_COL_TEXT : UI_COL_ACCENT,
+		                login_buf, 222.0f);
+		if (touched && tx >= 8.0f && tx < 252.0f && ty >= 2.0f && ty < 26.0f)
+			act->login = true;
+	}
 
 	ui_draw_card(258.0f, 4.0f, 52.0f, 20.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
 	{
@@ -506,7 +516,194 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
  * 说明文字要**预先折好行**:上屏可用宽度 384px,汉字在清晰档约 18px 一个,
  * 一行放得下 20 个左右。自动折行要按字宽逐字量,而这些文字是写死的,
  * 写的时候折一次比每帧算一次划算。 */
-enum { SET_DANMAKU, SET_QN, SET_DECODE, SET_CACHE, SET_LOGIN, SET_DEBUG, SET_BACK, SET_N };
+
+static char s_disc_url[256] = "";
+static int discover_relay_job(void *u) {
+	(void)u;
+	return net_discover_relay(s_disc_url, sizeof(s_disc_url));
+}
+
+static bool edit_relay_url_via_ime(void) {
+	char input[256] = "";
+	if (ime_input("中转服务器地址 (如 192.168.1.100:18080)",
+	              net_relay_url(), input, sizeof(input))) {
+		char norm[256] = "";
+		net_set_relay_url(input, norm, sizeof(norm));
+		if (norm[0]) {
+			snprintf(s_busy, sizeof(s_busy), "已保存中转地址: %s", norm);
+			return true;
+		} else {
+			snprintf(s_busy, sizeof(s_busy), "已清除中转服务器地址");
+		}
+	}
+	return false;
+}
+
+static void open_relay_menu(void) {
+	char msg[160] = "";
+	bool msg_err = false;
+	char prev_url[256];
+	snprintf(prev_url, sizeof(prev_url), "%s", net_relay_url());
+
+	while (aptMainLoop()) {
+		if (s_show_first_guide) {
+			s_show_first_guide = false;
+			show_relay_guide_modal(false);
+			continue;
+		}
+		hidScanInput();
+		u32 kd = hidKeysDown();
+		touchPosition tp = { 0, 0 };
+		bool touched = (kd & KEY_TOUCH) != 0;
+		if (touched) hidTouchRead(&tp);
+		if ((kd & KEY_B) || net_is_shutting_down() || aptShouldClose())
+			break;
+
+		ui_begin();
+		coin3d_draw();
+		ui_rect_z(0, 0, 0.6f, 400, 26, UI_COL_ACCENT);
+		ui_text_z(12, 3, 0.7f, UI_SHARP, UI_COL_WHITE, "中转服务器地址设置");
+		ui_text_z(20, 206, 0.7f, UI_SHARP, UI_COL_DIM,
+		          "在下屏选择配置方式，保存后自动生效。");
+
+		ui_begin_bottom();
+		/* 当前地址卡片 */
+		ui_draw_card(10.0f, 8.0f, 300.0f, 44.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
+		ui_text(18.0f, 12.0f, UI_SHARP, UI_COL_DIM, "当前中转地址:");
+		if (net_has_relay())
+			ui_text_clipped(18.0f, 30.0f, UI_SHARP, UI_COL_TEXT, net_relay_url(), 284.0f);
+		else
+			ui_text(18.0f, 30.0f, UI_SHARP, UI_COL_ACCENT, "未配置（点击下方选项设置）");
+
+		/* 三个操作卡片 */
+		ui_draw_card(10.0f, 60.0f, 300.0f, 38.0f, UI_COL_ACCENT, 0, UI_COL_ACCENT_D, 0.40f);
+		bool hit_ime = ui_button(10.0f, 60.0f, 300.0f, 38.0f, "手动输入地址",
+		                         0, touched, tp.px, tp.py);
+
+		ui_draw_card(10.0f, 104.0f, 300.0f, 38.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
+		bool hit_disc = ui_button(10.0f, 104.0f, 300.0f, 38.0f, "局域网自动搜索",
+		                          0, touched, tp.px, tp.py);
+
+		ui_draw_card(10.0f, 148.0f, 300.0f, 38.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
+		bool hit_docs = ui_button(10.0f, 148.0f, 300.0f, 38.0f, "查看配置教学文档",
+		                          0, touched, tp.px, tp.py);
+
+		if (msg[0]) {
+			ui_text_clipped(10.0f, 192.0f, UI_SHARP,
+			                msg_err ? UI_COL_ACCENT : UI_COL_TEXT, msg, 300.0f);
+		}
+		ui_text(10.0f, 214.0f, UI_SHARP, UI_COL_DIM, "点按选项操作   按 B 返回");
+		ui_end();
+
+		if (hit_ime) {
+			if (edit_relay_url_via_ime()) {
+				snprintf(msg, sizeof(msg), "已保存: %s", net_relay_url());
+				msg_err = false;
+			}
+		} else if (hit_disc) {
+			s_disc_url[0] = 0;
+			int r = run_bg(discover_relay_job, NULL, "正在搜索局域网服务端");
+			if (r == 0 && s_disc_url[0]) {
+				char norm[256] = "";
+				net_set_relay_url(s_disc_url, norm, sizeof(norm));
+				snprintf(msg, sizeof(msg), "发现服务端: %s", norm);
+				msg_err = false;
+			} else {
+				snprintf(msg, sizeof(msg),
+				         "未发现局域网服务端，请确认已在电脑/手机启动或手动输入");
+				msg_err = true;
+			}
+		} else if (hit_docs) {
+			docs_run();
+		}
+	}
+
+	if (net_has_relay() && strcmp(prev_url, net_relay_url()) != 0) {
+		bili_init();
+		s_page = 1;
+		load_list();
+	}
+}
+
+static void show_relay_guide_modal(bool is_playback_block) {
+	while (aptMainLoop()) {
+		if (s_show_first_guide) {
+			s_show_first_guide = false;
+			show_relay_guide_modal(false);
+			continue;
+		}
+		hidScanInput();
+		u32 kd = hidKeysDown();
+		touchPosition tp = { 0, 0 };
+		bool touched = (kd & KEY_TOUCH) != 0;
+		if (touched) hidTouchRead(&tp);
+		if (net_is_shutting_down() || aptShouldClose())
+			break;
+
+		ui_begin();
+		coin3d_draw();
+		ui_rect_z(0, 0, 0.6f, 400, 26, UI_COL_ACCENT);
+		ui_text_z(12, 3, 0.7f, UI_SHARP, UI_COL_WHITE,
+		          is_playback_block ? "未配置中转服务器" : "欢迎使用 BiliCTR");
+		ui_text_z(20, 206, 0.7f, UI_SHARP, UI_COL_DIM,
+		          "请在下方选择：输入服务器地址或阅读三端配置文档。");
+
+		ui_begin_bottom();
+		/* 模态引导卡片 */
+		ui_draw_card(12.0f, 10.0f, 296.0f, 220.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
+		ui_text_z(24.0f, 20.0f, 0.55f, UI_SHARP, UI_COL_ACCENT,
+		          is_playback_block ? "未配置中转服务器，无法播放视频" : "欢迎使用 BiliCTR");
+
+		if (is_playback_block) {
+			ui_text_z(24.0f, 46.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
+			          "请先配置中转服务器地址（支持手动");
+			ui_text_z(24.0f, 64.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
+			          "输入或局域网自动搜索），再播放视频。");
+		} else {
+			ui_text_z(24.0f, 46.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
+			          "检测到尚未配置中转服务器地址。未");
+			ui_text_z(24.0f, 64.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
+			          "配置将无法正常播放视频，是否现在");
+			ui_text_z(24.0f, 82.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
+			          "输入服务器地址？");
+		}
+
+		ui_draw_card(24.0f, 106.0f, 272.0f, 36.0f, UI_COL_ACCENT, 0, UI_COL_ACCENT_D, 0.45f);
+		bool hit_a = ui_button(24.0f, 106.0f, 272.0f, 36.0f,
+		                       is_playback_block ? "[A] 前往设置服务器" : "[A] 立即输入地址",
+		                       0, touched, tp.px, tp.py);
+
+		ui_draw_card(24.0f, 148.0f, 272.0f, 34.0f, UI_COL_BG, UI_COL_BORDER, 0, 0.45f);
+		bool hit_y = ui_button(24.0f, 148.0f, 272.0f, 34.0f,
+		                       "[Y] 阅读配置文档", 0, touched, tp.px, tp.py);
+
+		ui_draw_card(24.0f, 188.0f, 272.0f, 32.0f, UI_COL_BG, UI_COL_BORDER, 0, 0.45f);
+		bool hit_b = ui_button(24.0f, 188.0f, 272.0f, 32.0f,
+		                       is_playback_block ? "[B] 返回" : "[B] 稍后再说",
+		                       0, touched, tp.px, tp.py);
+		ui_end();
+
+		if (hit_a || (kd & KEY_A)) {
+			if (is_playback_block) {
+				open_relay_menu();
+				if (net_has_relay()) break;
+			} else {
+				if (edit_relay_url_via_ime() && net_has_relay()) {
+					bili_init();
+					s_page = 1;
+					load_list();
+					break;
+				}
+			}
+		} else if (hit_y || (kd & KEY_Y)) {
+			docs_run();
+		} else if (hit_b || (kd & KEY_B)) {
+			break;
+		}
+	}
+}
+
+enum { SET_RELAY, SET_DANMAKU, SET_QN, SET_DECODE, SET_CACHE, SET_LOGIN, SET_DEBUG, SET_BACK, SET_N };
 
 static void settings_rows(UiRow *r, char *cachebuf, size_t cbn) {
 	if (thumb_cache_clearing())
@@ -515,6 +712,9 @@ static void settings_rows(UiRow *r, char *cachebuf, size_t cbn) {
 		snprintf(cachebuf, cbn, "清理中 %d%%", thumb_cache_clear_pct());
 	else
 		snprintf(cachebuf, cbn, "清理 %dMB", (int)(thumb_cache_kb() / 1024));
+	r[SET_RELAY]   = (UiRow){ "中转服务器地址",
+		net_has_relay() ? net_relay_url() : "未配置（点击设置）",
+		"配置中转服务器地址。\n支持手动输入、局域网自动\n搜索，或查看三端配置文档。" };
 	r[SET_DANMAKU] = (UiRow){ "弹幕", g_danmaku ? "开" : "关",
 		"是否加载并显示弹幕。\n关掉可以省下加载时间和\n绘制开销。" };
 	r[SET_QN]      = (UiRow){ "清晰度", qn_name(g_qn),
@@ -554,6 +754,9 @@ static void draw_settings(bool touched, bool holding, bool released,
 	if (ui_console_active()) return;   /* 调试台占着下屏 */
 	int hit = ui_list_draw("设置", rows, SET_N, touched, holding, released, tx, ty);
 	switch (hit) {
+	case SET_RELAY:
+		s_want_relay_menu = true;
+		break;
 	case SET_DANMAKU:
 		g_danmaku = !g_danmaku;
 		settings_set("danmaku", g_danmaku);
@@ -787,6 +990,11 @@ static void do_login(void) {
 	Thread pth = NULL;
 
 	while (aptMainLoop()) {
+		if (s_show_first_guide) {
+			s_show_first_guide = false;
+			show_relay_guide_modal(false);
+			continue;
+		}
 		hidScanInput();
 		u32 kd = hidKeysDown();
 		if ((kd & KEY_B) || net_is_shutting_down() || aptShouldClose()) {
@@ -1199,15 +1407,30 @@ int main(void) {
 	if (R_FAILED(net_init())) {
 		printf("httpc init failed\n");
 	} else {
-		bili_init();
-		printf("%s\n", bili_logged_in() ? "relay ready (logged in)" : "relay ready");
+		net_load_relay_url();
+		if (net_has_relay()) {
+			bili_init();
+			printf("%s\n", bili_logged_in() ? "relay ready (logged in)" : "relay ready");
+		} else {
+			printf("relay_url not configured\n");
+		}
 	}
 
-	load_list();
+	if (net_has_relay()) {
+		load_list();
+	} else {
+		set_status("未配置中转服务器", "relay unconfigured");
+		s_show_first_guide = true;
+	}
 	ui_bottom_debug(false); /* 启动完成,切到操作提示面板 */
 
 
 	while (aptMainLoop()) {
+		if (s_show_first_guide) {
+			s_show_first_guide = false;
+			show_relay_guide_modal(false);
+			continue;
+		}
 		hidScanInput();
 		u32 kDown = hidKeysDown();
 		(void)0; /* kRepeat 已弃用:上下键改为 单击+长按连续滚动 */
@@ -1366,7 +1589,9 @@ int main(void) {
 		if (kDown & KEY_X) do_login();
 		if (kDown & KEY_Y) do_search();
 		if (kDown & KEY_A) {
-			if (s_count == 0) {   /* 列表为空(如启动时没网):A = 重试 */
+			if (!net_has_relay()) {
+				show_relay_guide_modal(true);
+			} else if (s_count == 0) {   /* 列表为空(如启动时没网):A = 重试 */
 				printf("retrying...\n");
 				bili_init();
 				load_list();
@@ -1416,6 +1641,10 @@ int main(void) {
 			ui_end();
 			if (s_debug_ui && !ui_console_active())
 				ui_bottom_debug(true);
+			if (s_want_relay_menu) {
+				s_want_relay_menu = false;
+				open_relay_menu();
+			}
 			if (kDown & KEY_B) s_in_settings = false;
 			continue;
 		}
@@ -1473,6 +1702,9 @@ int main(void) {
 		}
 		if (act.login) {
 			do_login();
+		}
+		if (act.relay) {
+			open_relay_menu();
 		}
 	}
 

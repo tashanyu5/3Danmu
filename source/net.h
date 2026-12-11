@@ -7,7 +7,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define RELAY_BASE "http://123.56.9.80:18080"
+/* 动态中转服务器地址(持久化于 sdmc:/3ds/BiliCTR/config.cfg，默认为空) */
+void        net_load_relay_url(void);
+const char *net_relay_url(void);
+bool        net_has_relay(void);
+void        net_set_relay_url(const char *raw_url, char *norm_out, size_t norm_len);
+/* 向 255.255.255.255:18081 发送 UDP 广播 BILICTR_DISCOVER，等待 2 秒；成功返回 0 */
+int         net_discover_relay(char *out_url, size_t out_len);
 
 typedef struct {
 	char *data;     /* malloc 分配,net_response_free 释放,总是 NUL 结尾 */

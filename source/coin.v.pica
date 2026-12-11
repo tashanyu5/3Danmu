@@ -46,18 +46,18 @@
 	mul r3, r3, r4.x
 
 	; Key diffuse: max(dot(N, lightDir), 0)
-	dp3 r4.x, r3, lightDir
-	max r4.x, r4.x, c0.x
+	dp3 r4.x, lightDir, r3
+	max r4.x, c0.x, r4.x
 
 	; Rim/fill diffuse: max(dot(N, rimDir), 0) * 0.25
-	dp3 r4.y, r3, rimDir
-	max r4.y, r4.y, c0.x
-	mul r4.y, r4.y, c0.w
+	dp3 r4.y, rimDir, r3
+	max r4.y, c0.x, r4.y
+	mul r4.y, c0.w, r4.y
 	add r4.x, r4.x, r4.y
 
 	; Specular: max(dot(N, halfVec), 0)^16
-	dp3 r4.z, r3, halfVec
-	max r4.z, r4.z, c0.x
+	dp3 r4.z, halfVec, r3
+	max r4.z, c0.x, r4.z
 	mul r4.z, r4.z, r4.z ; ^2
 	mul r4.z, r4.z, r4.z ; ^4
 	mul r4.z, r4.z, r4.z ; ^8
@@ -67,7 +67,7 @@
 	mov r5, matAmbient
 	mad r5, matDiffuse, r4.x, r5
 	mad r5, matSpec, r4.z, r5
-	min r5, r5, c0.y
+	min r5, c0.y, r5
 	mov r5.w, c0.y
 	mov outcol, r5
 	end

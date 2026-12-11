@@ -6,11 +6,16 @@
 #include "settings.h"
 
 #define SETTINGS_PATH "sdmc:/3ds/3danmu/settings.txt"
+#define CONFIG_PATH   "sdmc:/3ds/BiliCTR/config.cfg"
 #define MAX_ENTRIES 32
 #define KEY_MAX     24
+#define MAX_STR_ENTRIES 16
+#define STR_VAL_MAX 256
 
 static struct { char key[KEY_MAX]; int val; } s_ent[MAX_ENTRIES];
 static int s_n = 0;
+static struct { char key[KEY_MAX]; char val[STR_VAL_MAX]; } s_str[MAX_STR_ENTRIES];
+static int s_sn = 0;
 static int s_loaded = 0;
 
 static int find(const char *key) {
@@ -19,16 +24,20 @@ static int find(const char *key) {
 	return -1;
 }
 
-void settings_init(void) {
-	s_loaded = 1;
+static int find_str(const char *key) {
+	for (int i = 0; i < s_sn; i++)
+		if (!strcmp(s_str[i].key, key)) return i;
+	return -1;
+}
+
+static void load_int_file(void) {
 	FILE *f = fopen(SETTINGS_PATH, "r");
-	if (!f) return;                    /* 第一次运行:没有文件很正常 */
+	if (!f) return;
 	char line[64];
 	while (fgets(line, sizeof(line), f)) {
 		char *eq = strchr(line, '=');
 		if (!eq || eq == line) continue;
 		*eq = 0;
-		/* 去掉行尾换行;key 里不允许空格,值只认整数 */
 		char *k = line;
 		int v = atoi(eq + 1);
 		size_t kl = strlen(k);
@@ -40,7 +49,37 @@ void settings_init(void) {
 		}
 	}
 	fclose(f);
-	printf("settings: %d entries loaded\n", s_n);
+}
+
+static void load_cfg_file(void) {
+	FILE *f = fopen(CONFIG_PATH, "r");
+	if (!f) return;
+	char line[320];
+	while (fgets(line, sizeof(line), f)) {
+		size_t len = strlen(line);
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+			line[--len] = 0;
+		char *eq = strchr(line, '=');
+		if (!eq || eq == line) continue;
+		*eq = 0;
+		char *k = line;
+		char *v = eq + 1;
+		size_t kl = strlen(k);
+		if (kl == 0 || kl >= KEY_MAX) continue;
+		if (s_sn < MAX_STR_ENTRIES && find_str(k) < 0) {
+			snprintf(s_str[s_sn].key, KEY_MAX, "%s", k);
+			snprintf(s_str[s_sn].val, STR_VAL_MAX, "%s", v);
+			s_sn++;
+		}
+	}
+	fclose(f);
+}
+
+void settings_init(void) {
+	s_loaded = 1;
+	load_int_file();
+	load_cfg_file();
+	printf("settings: %d int, %d str loaded\n", s_n, s_sn);
 }
 
 int settings_get(const char *key, int def) {
@@ -59,10 +98,10 @@ static void save(void) {
 }
 
 void settings_set(const char *key, int val) {
-	if (!s_loaded) return;             /* init 之前不该有人来设 */
+	if (!s_loaded) return;
 	int i = find(key);
 	if (i >= 0) {
-		if (s_ent[i].val == val) return;   /* 没变就别磨 SD 卡 */
+		if (s_ent[i].val == val) return;
 		s_ent[i].val = val;
 	} else {
 		if (s_n >= MAX_ENTRIES || strlen(key) >= KEY_MAX) return;
@@ -71,4 +110,37 @@ void settings_set(const char *key, int val) {
 		s_n++;
 	}
 	save();
+}
+
+void settings_get_str(const char *key, char *out, size_t outlen) {
+	if (!out || outlen == 0) return;
+	out[0] = 0;
+	int i = find_str(key);
+	if (i >= 0) snprintf(out, outlen, "%s", s_str[i].val);
+}
+
+static void save_cfg(void) {
+	mkdir("sdmc:/3ds", 0777);
+	mkdir("sdmc:/3ds/BiliCTR", 0777);
+	FILE *f = fopen(CONFIG_PATH, "w");
+	if (!f) { printf("config: save failed\n"); return; }
+	for (int i = 0; i < s_sn; i++)
+		fprintf(f, "%s=%s\n", s_str[i].key, s_str[i].val);
+	fclose(f);
+}
+
+void settings_set_str(const char *key, const char *val) {
+	if (!s_loaded || !key) return;
+	const char *v = val ? val : "";
+	int i = find_str(key);
+	if (i >= 0) {
+		if (!strcmp(s_str[i].val, v)) return;
+		snprintf(s_str[i].val, STR_VAL_MAX, "%s", v);
+	} else {
+		if (s_sn >= MAX_STR_ENTRIES || strlen(key) >= KEY_MAX) return;
+		snprintf(s_str[s_sn].key, KEY_MAX, "%s", key);
+		snprintf(s_str[s_sn].val, STR_VAL_MAX, "%s", v);
+		s_sn++;
+	}
+	save_cfg();
 }

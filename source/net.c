@@ -4,7 +4,15 @@
 #include <sys/stat.h>
 #include <time.h>
 #include "net.h"
-#include "ui.h"     /* 日志要经 ui_printf 才会进调试台环形缓冲 */
+#include "ui.h"
+#include <ctype.h>
+#include <malloc.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include "settings.h"
+     /* 日志要经 ui_printf 才会进调试台环形缓冲 */
 
 #define UA "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 #define REFERER "https://www.bilibili.com"
@@ -142,6 +150,111 @@ static void httpc_reset(void) {
 	printf("httpc reset...\n");
 	httpcExit();
 	httpcInit(HTTPC_SHAREDMEM_SIZE);
+}
+
+
+static char s_relay_url[256] = "";
+
+static void normalize_relay_url(const char *raw, char *out, size_t outlen) {
+	if (!out || outlen == 0) return;
+	out[0] = 0;
+	if (!raw) return;
+	while (*raw && isspace((unsigned char)*raw)) raw++;
+	size_t len = strlen(raw);
+	while (len > 0 && isspace((unsigned char)raw[len - 1])) len--;
+	while (len > 0 && raw[len - 1] == '/') len--;
+	if (len == 0) return;
+
+	bool has_proto = (len >= 7 && strncasecmp(raw, "http://", 7) == 0) ||
+	                 (len >= 8 && strncasecmp(raw, "https://", 8) == 0);
+	if (has_proto) {
+		if (len >= outlen) len = outlen - 1;
+		memcpy(out, raw, len);
+		out[len] = 0;
+	} else {
+		snprintf(out, outlen, "http://%.*s", (int)len, raw);
+	}
+	size_t olen = strlen(out);
+	while (olen > 0 && out[olen - 1] == '/') out[--olen] = 0;
+}
+
+void net_load_relay_url(void) {
+	char raw[256] = "";
+	settings_get_str("relay_url", raw, sizeof(raw));
+	normalize_relay_url(raw, s_relay_url, sizeof(s_relay_url));
+}
+
+const char *net_relay_url(void) { return s_relay_url; }
+bool net_has_relay(void) { return s_relay_url[0] != 0; }
+
+void net_set_relay_url(const char *raw_url, char *norm_out, size_t norm_len) {
+	normalize_relay_url(raw_url, s_relay_url, sizeof(s_relay_url));
+	settings_set_str("relay_url", s_relay_url);
+	if (norm_out && norm_len > 0)
+		snprintf(norm_out, norm_len, "%s", s_relay_url);
+}
+
+int net_discover_relay(char *out_url, size_t out_len) {
+	if (!out_url || out_len == 0) return -1;
+	out_url[0] = 0;
+	u32 *soc_buf = (u32 *)memalign(0x1000, 0x100000);
+	if (!soc_buf) return -1;
+	if (R_FAILED(socInit(soc_buf, 0x100000))) {
+		free(soc_buf);
+		return -1;
+	}
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) {
+		socExit();
+		free(soc_buf);
+		return -1;
+	}
+	int bcast = 1;
+	setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
+	int flags = fcntl(fd, F_GETFL, 0);
+	if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+	struct sockaddr_in bind_addr;
+	memset(&bind_addr, 0, sizeof(bind_addr));
+	bind_addr.sin_family = AF_INET;
+	bind_addr.sin_port = 0;
+	bind_addr.sin_addr.s_addr = INADDR_ANY;
+	bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
+
+	struct sockaddr_in dst;
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(18081);
+	dst.sin_addr.s_addr = inet_addr("255.255.255.255");
+
+	const char *probe = "BILICTR_DISCOVER";
+	sendto(fd, probe, strlen(probe), 0, (struct sockaddr *)&dst, sizeof(dst));
+
+	int found = -1;
+	u64 t0 = osGetTime();
+	while (osGetTime() - t0 < 2000) {
+		if (s_shutdown) break;
+		char buf[320];
+		struct sockaddr_in from;
+		socklen_t flen = sizeof(from);
+		ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0,
+		                     (struct sockaddr *)&from, &flen);
+		if (n > 0) {
+			buf[n] = 0;
+			if (strncmp(buf, "BILICTR_SERVER|", 15) == 0) {
+				normalize_relay_url(buf + 15, out_url, out_len);
+				if (out_url[0]) {
+					found = 0;
+					break;
+				}
+			}
+		}
+		svcSleepThread(20 * 1000 * 1000LL);
+	}
+	close(fd);
+	socExit();
+	free(soc_buf);
+	return found;
 }
 
 Result net_init(void) {
