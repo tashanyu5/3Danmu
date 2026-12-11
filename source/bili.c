@@ -4,13 +4,12 @@
 #include <time.h>
 #include <zlib.h>
 #include "bili.h"
+#include "net.h"
 
 static const char *relay_url(char *buf, size_t n, const char *path) {
 	snprintf(buf, n, "%s%s", net_relay_url(), path);
 	return buf;
 }
-
-#include "net.h"
 #include "ui.h"
 #include "jsonx.h"
 #include "wbi.h"
@@ -26,7 +25,7 @@ const char *bili_last_error(void) { return s_last_err; }
 
 /* ---------- 工具 ---------- */
 
-/* newlib 的 printf 可能不支持 %lld,64 位数字手动转字符串 */
+/* newlib �?printf 可能不支�?%lld,64 位数字手动转字符�?*/
 static void i64_to_str(int64_t v, char *out) {
 	char tmp[24];
 	int i = 0, o = 0;
@@ -37,7 +36,7 @@ static void i64_to_str(int64_t v, char *out) {
 	out[o] = 0;
 }
 
-/* 去掉 <em class="keyword"> 之类的 HTML 标签 */
+/* 去掉 <em class="keyword"> 之类�?HTML 标签 */
 static void strip_html(char *s) {
 	char *r = s, *w = s;
 	bool in_tag = false;
@@ -50,7 +49,7 @@ static void strip_html(char *s) {
 	*w = 0;
 }
 
-/* "12:34" / "1:02:03" → 秒 */
+/* "12:34" / "1:02:03" �?�?*/
 static int parse_duration(const char *s) {
 	int parts[3] = {0}, n = 0;
 	const char *p = s;
@@ -65,7 +64,7 @@ static int parse_duration(const char *s) {
 	return parts[0] * 3600 + parts[1] * 60 + parts[2];
 }
 
-/* GET url 并解析 JSON,校验 code==0。调用方负责 json_free + free(*body)
+/* GET url 并解�?JSON,校验 code==0。调用方负责 json_free + free(*body)
  * 失败时把 HTTP 状态和 B 站错误码打到下屏 console,方便真机排障 */
 static Json *api_get_ref(const char *url, const char *referer, char **body_out);
 static Json *api_get(const char *url, char **body_out) {
@@ -86,7 +85,7 @@ static Json *api_get_ref(const char *url, const char *referer, char **body_out) 
 		net_response_free(&res);
 		return NULL;
 	}
-	/* 大响应(如搜索)B 站会强制 gzip,先解压再解析 */
+	/* 大响�?如搜�?B 站会强制 gzip,先解压再解析 */
 	if (res.len > 2 && (u8)res.data[0] == 0x1f && (u8)res.data[1] == 0x8b) {
 		size_t cap = res.len * 10 + 65536;
 		if (cap > 4u * 1024 * 1024) cap = 4u * 1024 * 1024;
@@ -134,14 +133,14 @@ static Json *api_get_ref(const char *url, const char *referer, char **body_out) 
 		net_response_free(&res);
 		return NULL;
 	}
-	*body_out = res.data; /* json 引用该内存,一起释放 */
+	*body_out = res.data; /* json 引用该内�?一起释�?*/
 	return j;
 }
 
-/* ---------- 初始化 ---------- */
+/* ---------- 初始�?---------- */
 
 static int fetch_buvid(void) {
-	if (!net_get_cookie("b_nut")) { /* 与 buvid3 成对的时间戳,搜索 WAF 要查 */
+	if (!net_get_cookie("b_nut")) { /* �?buvid3 成对的时间戳,搜索 WAF 要查 */
 		char nut[16];
 		snprintf(nut, sizeof(nut), "%ld", (long)net_now());
 		net_set_cookie("b_nut", nut);
@@ -157,32 +156,28 @@ static int fetch_buvid(void) {
 	json_get_str(j, -1, "data.b_4", b4, sizeof(b4));
 	if (b3[0]) net_set_cookie("buvid3", b3);
 	if (b4[0]) net_set_cookie("buvid4", b4);
-	if (!net_get_cookie("b_nut")) { /* 与 buvid3 成对的时间戳 cookie,搜索 WAF 要查 */
+	if (!net_get_cookie("b_nut")) { /* �?buvid3 成对的时间戳 cookie,搜索 WAF 要查 */
 		char nut[16];
 		snprintf(nut, sizeof(nut), "%ld", (long)net_now());
 		net_set_cookie("b_nut", nut);
 	}
-	/* 这里以前不存盘,于是新取到的 buvid3/buvid4 只活在内存里,盘上还是旧的
-	 * —— 内存和文件从此不一致,排查时对不上账 */
+	/* 这里以前不存�?于是新取到的 buvid3/buvid4 只活在内存里,盘上还是旧的
+	 * —�?内存和文件从此不一�?排查时对不上�?*/
 	net_cookies_save_from("buvid/fetch");
 	json_free(j);
 	free(body);
 	return b3[0] ? 0 : -1;
 }
 
-/* payload 里的 UA 字段,与 net.c 发出去的 User-Agent 保持一致 */
+/* payload 里的 UA 字段,�?net.c 发出去的 User-Agent 保持一�?*/
 #define UA_FP "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "\
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 /* ---------- Gaia 指纹:buvid_fp + ExClimbWuzhi ----------
  *
- * 背景:x/player/wbi/v2 恒 412,而同样带 WBI 签名的搜索/推荐一切正常。
- * 逐项排除过 aid 参数、具体视频页 Referer、Origin、isGaiaAvoided ——
- * **全都不是原因**;412 只跟接口路径相关。剩下的差别就是浏览器指纹:
- * 网页端除了 buvid3/4,还有一个 buvid_fp,并且要向 Gaia 网关注册一次
- * (ExClimbWuzhi)。风控严的接口会查这个,松的不查。
- *
- * buvid_fp = murmur3_x64_128(指纹 payload, seed=31) 的两个 64 位半拼接。 */
+ * 背景:x/player/wbi/v2 �?412,而同样带 WBI 签名的搜�?推荐一切正常�? * 逐项排除�?aid 参数、具体视频页 Referer、Origin、isGaiaAvoided —�? * **全都不是原因**;412 只跟接口路径相关。剩下的差别就是浏览器指�?
+ * 网页端除�?buvid3/4,还有一�?buvid_fp,并且要向 Gaia 网关注册一�? * (ExClimbWuzhi)。风控严的接口会查这�?松的不查�? *
+ * buvid_fp = murmur3_x64_128(指纹 payload, seed=31) 的两�?64 位半拼接�?*/
 
 static u64 rotl64(u64 x, int r) { return (x << r) | (x >> (64 - r)); }
 static u64 fmix64(u64 k) {
@@ -198,7 +193,7 @@ static void murmur3_x64_128(const void *key, size_t len, u32 seed, u64 out[2]) {
 	u64 h1 = seed, h2 = seed;
 	for (size_t i = 0; i < nblocks; i++) {
 		u64 k1, k2;
-		memcpy(&k1, data + i * 16, 8);       /* 小端读,3DS 的 ARM11 是小端 */
+		memcpy(&k1, data + i * 16, 8);       /* 小端�?3DS �?ARM11 是小�?*/
 		memcpy(&k2, data + i * 16 + 8, 8);
 		k1 *= c1; k1 = rotl64(k1, 31); k1 *= c2; h1 ^= k1;
 		h1 = rotl64(h1, 27); h1 += h2; h1 = h1 * 5 + 0x52dce729;
@@ -236,8 +231,8 @@ static void murmur3_x64_128(const void *key, size_t len, u32 seed, u64 out[2]) {
 	out[0] = h1; out[1] = h2;
 }
 
-/* u64 → 16 位小写十六进制。不能用 %llx:newlib 对 long long 支持不全,
- * 而 3DS 的 long 只有 32 位,直接 %lx 会把高位悄悄截掉 */
+/* u64 �?16 位小写十六进制。不能用 %llx:newlib �?long long 支持不全,
+ * �?3DS �?long 只有 32 �?直接 %lx 会把高位悄悄截掉 */
 static void hex64(u64 v, char *out) {
 	static const char *h = "0123456789abcdef";
 	for (int i = 15; i >= 0; i--) { out[i] = h[v & 0xF]; v >>= 4; }
@@ -245,8 +240,7 @@ static void hex64(u64 v, char *out) {
 }
 
 static int fetch_buvid_fp(void) {
-	/* 每条返回路径都要留声。上一版这里静默 return,结果日志里
-	 * 「没有 gaia 行」既可能是没跑、也可能是跳过了,分不出来 */
+	/* 每条返回路径都要留声。上一版这里静�?return,结果日志�?	 * 「没�?gaia 行」既可能是没跑、也可能是跳过了,分不出来 */
 	if (net_get_cookie("buvid_fp")) {
 		printf("gaia: fp already set, skip\n");
 		return 0;
@@ -254,11 +248,9 @@ static int fetch_buvid_fp(void) {
 	const char *b3 = net_get_cookie("buvid3");
 	if (!b3) { printf("gaia: no buvid3, skip\n"); return -1; }
 
-	/* 指纹 payload:网页端是一大坨浏览器特征。这里给一份结构合法、
-	 * 内容固定的仿造值 —— 风控查的是「有没有注册过」,不是内容真假。
-	 * 掺入 buvid3 让每台机器的指纹各不相同 */
-	/* 时间戳不能用 %lld —— 本文件开头就记着 newlib 对 long long 支持不全,
-	 * 而 3DS 的 long 只有 32 位。老老实实用 i64_to_str */
+	/* 指纹 payload:网页端是一大坨浏览器特征。这里给一份结构合法�?	 * 内容固定的仿造�?—�?风控查的是「有没有注册过�?不是内容真假�?	 * 掺入 buvid3 让每台机器的指纹各不相同 */
+	/* 时间戳不能用 %lld —�?本文件开头就记着 newlib �?long long 支持不全,
+	 * �?3DS �?long 只有 32 位。老老实实用 i64_to_str */
 	char tsms[24];
 	i64_to_str(net_now() * 1000, tsms);
 	char payload[900];
@@ -285,7 +277,7 @@ static int fetch_buvid_fp(void) {
 	snprintf(fp, sizeof(fp), "%s%s", lo, hi);
 	net_set_cookie("buvid_fp", fp);
 
-	/* 向 Gaia 网关注册。body 是 {"payload":"<转义后的 payload>"} */
+	/* �?Gaia 网关注册。body �?{"payload":"<转义后的 payload>"} */
 	char body[2300];
 	size_t o = 0;
 	o += (size_t)snprintf(body + o, sizeof(body) - o, "{\"payload\":\"");
@@ -301,8 +293,8 @@ static int fetch_buvid_fp(void) {
 		relay_url(rbuf, sizeof(rbuf), "/api/x/internal/gaia-gateway/ExClimbWuzhi"),
 		body, &res);
 	if (r == 0) {
-		/* HTTP 200 **不等于**注册成功:payload 不合规时网关照样回 200,
-		 * 只是 body 里 code != 0。只看状态码会误判成「已经搞定了」,
+		/* HTTP 200 **不等�?*注册成功:payload 不合规时网关照样�?200,
+		 * 只是 body �?code != 0。只看状态码会误判成「已经搞定了�?
 		 * 然后在错误的前提上继续往下查 */
 		int64_t code = -999;
 		if (res.data) {
@@ -319,7 +311,7 @@ static int fetch_buvid_fp(void) {
 	return 0;
 }
 
-/* nav 接口:同时拿 WBI key 和登录态 */
+/* nav 接口:同时�?WBI key 和登录�?*/
 static int fetch_nav(void) {
 	HttpResponse res;
 	if (!net_has_relay()) return -1;
@@ -329,18 +321,18 @@ static int fetch_nav(void) {
 	if (res.status != 200 || !res.data) { net_response_free(&res); return -1; }
 	Json *j = json_parse(res.data, res.len);
 	if (!j) { net_response_free(&res); return -1; }
-	/* 未登录时 code=-101,但 wbi_img 依然返回 */
+	/* 未登录时 code=-101,�?wbi_img 依然返回 */
 	char img[256] = {0}, sub[256] = {0};
 	json_get_str(j, -1, "data.wbi_img.img_url", img, sizeof(img));
 	json_get_str(j, -1, "data.wbi_img.sub_url", sub, sizeof(sub));
 
-	/* isLogin 是 JSON 布尔值(true/false),不能按整数解析 */
+	/* isLogin �?JSON 布尔�?true/false),不能按整数解�?*/
 	char is_login[8] = {0};
 	json_get_str(j, -1, "data.isLogin", is_login, sizeof(is_login));
 	s_logged_in = (!strcmp(is_login, "true") || !strcmp(is_login, "1"));
 	if (s_logged_in) {
 		json_get_str(j, -1, "data.uname", s_uname, sizeof(s_uname));
-		json_get_int(j, -1, "data.mid", &s_mid);   /* 收藏夹接口要用 */
+		json_get_int(j, -1, "data.mid", &s_mid);   /* 收藏夹接口要�?*/
 	}
 	printf("nav isLogin=%s sess=%s\n", is_login[0] ? is_login : "?",
 	       net_get_cookie("SESSDATA") ? "yes" : "no");
@@ -348,7 +340,7 @@ static int fetch_nav(void) {
 	json_free(j);
 	net_response_free(&res);
 
-	/* 从 .../wbi/<32hex>.png 提取 key */
+	/* �?.../wbi/<32hex>.png 提取 key */
 	char ik[64] = {0}, sk[64] = {0};
 	char *p;
 	if ((p = strrchr(img, '/')) && strlen(p) > 33) { memcpy(ik, p + 1, 32); ik[32] = 0; }
@@ -361,14 +353,14 @@ static int fetch_nav(void) {
 int bili_init(void) {
 	net_cookies_load();
 	fetch_buvid();
-	fetch_buvid_fp();  /* 指纹注册:x/player/wbi/v2 这类严风控接口要查 */
+	fetch_buvid_fp();  /* 指纹注册:x/player/wbi/v2 这类严风控接口要�?*/
 	fetch_nav();
-	/* 途中任何一个响应都可能补上缺的登录 cookie(见 net.c 的 absorb),
-	 * 落一次盘,免得每次启动都要重新捡一遍 */
+	/* 途中任何一个响应都可能补上缺的登录 cookie(�?net.c �?absorb),
+	 * 落一次盘,免得每次启动都要重新捡一�?*/
 	net_cookies_save_from("init");
-	net_log_cookies("init");   /* 此刻才是「该有的都有了」 */
+	net_log_cookies("init");   /* 此刻才是「该有的都有了�?*/
 	ui_trace("init: logged_in=%d jct=%s", (int)s_logged_in,
-	         net_get_cookie("bili_jct") ? "有" : "无");
+	         net_get_cookie("bili_jct") ? "�? : "�?);
 	return 0;
 }
 
@@ -377,11 +369,10 @@ const char *bili_username(void) { return s_logged_in ? s_uname : NULL; }
 
 /* ---------- 列表解析 ---------- */
 
-/* 封面 URL 规整:协议相对(//i0.hdslb.com/...)补 https:,http 换 https */
-/* 协议相对(//host/...)补 https:,http 换 https。
- * 必须原地 memmove,不能借道固定大小 tmp 缓冲——字幕 URL 带一长串签名
+/* 封面 URL 规整:协议相对(//i0.hdslb.com/...)�?https:,http �?https */
+/* 协议相对(//host/...)�?https:,http �?https�? * 必须原地 memmove,不能借道固定大小 tmp 缓冲——字�?URL 带一长串签名
  * 参数(300+ 字节),曾被 tmp[192] 悄悄截断,请求 404,
- * UI 上就表现为"明明有字幕却说无字幕轨" */
+ * UI 上就表现�?明明有字幕却说无字幕�? */
 static void fix_pic_url(char *pic, size_t n) {
 	size_t len = strlen(pic);
 	if (!len) return;
@@ -428,18 +419,15 @@ static void parse_video_item(const Json *j, int el, BiliVideo *v, bool is_search
 		if (json_get_int(j, el, "duration", &d)) v->duration = (int)d;
 		if (json_get_int(j, el, "stat.view", &view)) v->views = view;
 		if (json_get_int(j, el, "cid", &cid)) v->cid = cid;
-		/* 分 P 数:稿件类接口叫 videos。拿到了播放前就不用再问 pagelist */
+		/* �?P �?稿件类接口叫 videos。拿到了播放前就不用再问 pagelist */
 		if (json_get_int(j, el, "videos", &np) && np > 0) v->pages = (int)np;
 	}
 }
 
-/* 首页推荐(WBI 签名)。带 cookie 即个性化,未登录出通用推荐。
- * 没有页码概念,用 fresh_idx 换刷次数当"翻页";条目自带 cid */
+/* 首页推荐(WBI 签名)。带 cookie 即个性化,未登录出通用推荐�? * 没有页码概念,�?fresh_idx 换刷次数�?翻页";条目自带 cid */
 /* ---------- 评论 ---------- */
 
-/* x/v2/reply:老接口,不需要 WBI 签名,风控宽松。
- * type=1 表示"视频"这一类目,oid 就是 aid。sort=1 按热度(和网页默认一致)。
- * 未登录也能读,所以不强制要求登录态。 */
+/* x/v2/reply:老接�?不需�?WBI 签名,风控宽松�? * type=1 表示"视频"这一类目,oid 就是 aid。sort=1 按热�?和网页默认一�?�? * 未登录也能读,所以不强制要求登录态�?*/
 int bili_comments(int64_t aid, int page, BiliComment *out, int max, int *count) {
 	*count = 0;
 	if (!aid || max <= 0) return -1;
@@ -501,7 +489,7 @@ int bili_recommend(int page, BiliVideo *out, int max, int *count) {
 		int el = json_arr_at(j, arr, i);
 		char go[16] = {0};
 		json_get_str(j, el, "goto", go, sizeof(go));
-		if (go[0] && strcmp(go, "av") != 0) continue;   /* 挡广告/直播卡 */
+		if (go[0] && strcmp(go, "av") != 0) continue;   /* 挡广�?直播�?*/
 		BiliVideo *v = &out[*count];
 		memset(v, 0, sizeof(*v));
 		v->views = -1;
@@ -523,7 +511,7 @@ int bili_recommend(int page, BiliVideo *out, int max, int *count) {
 	return (*count > 0) ? 0 : -1;
 }
 
-/* 历史记录(需登录)。x/v2/history 简单分页,条目结构与稿件一致 */
+/* 历史记录(需登录)。x/v2/history 简单分�?条目结构与稿件一�?*/
 int bili_history(int page, BiliVideo *out, int max, int *count) {
 	*count = 0;
 	char url[192];
@@ -543,7 +531,7 @@ int bili_history(int page, BiliVideo *out, int max, int *count) {
 	return (n >= 0) ? 0 : -1;
 }
 
-/* 收藏夹(需登录):支持列出全部自建收藏夹与按 media_id 拉取视频 */
+/* 收藏�?需登录):支持列出全部自建收藏夹与�?media_id 拉取视频 */
 static int64_t s_fav_fid = 0;
 static bool s_sub_is_ai = false;
 
@@ -551,7 +539,7 @@ int bili_fav_folders(BiliFavFolder *out, int max, int *count) {
 	*count = 0;
 	if (!s_mid && fetch_nav() != 0) return -1;
 	if (!s_mid) {
-		snprintf(s_last_err, sizeof(s_last_err), "Cookie 已失效(mid=0)");
+		snprintf(s_last_err, sizeof(s_last_err), "Cookie 已失�?mid=0)");
 		return -1;
 	}
 	char midstr[24], url[224];
@@ -585,7 +573,7 @@ int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
 	*count = 0;
 	if (has_more) *has_more = false;
 	if (media_id <= 0) {
-		snprintf(s_last_err, sizeof(s_last_err), "未选择收藏夹");
+		snprintf(s_last_err, sizeof(s_last_err), "未选择收藏�?);
 		return -1;
 	}
 	char fidstr[24], url[256];
@@ -621,9 +609,9 @@ int bili_fav_list(int64_t media_id, int page, BiliVideo *out, int max,
 		int64_t d = 0, play = -1, np = 0;
 		if (json_get_int(j, el, "duration", &d)) v->duration = (int)d;
 		if (json_get_int(j, el, "cnt_info.play", &play)) v->views = play;
-		/* 收藏夹的条目里,分 P 数这个字段叫 page(不是 videos) */
+		/* 收藏夹的条目�?�?P 数这个字段叫 page(不是 videos) */
 		if (json_get_int(j, el, "page", &np) && np > 0) v->pages = (int)np;
-		if (v->bvid[0] && v->title[0] && strcmp(v->title, "已失效视频") != 0)
+		if (v->bvid[0] && v->title[0] && strcmp(v->title, "已失效视�?) != 0)
 			(*count)++;
 	}
 	json_free(j);
@@ -683,7 +671,7 @@ int bili_toview(int page, BiliVideo *out, int max, int *count) {
 	return 0;
 }
 
-/* App 端签名:参数按 key 排序 urlencode 拼接 + appsec 求 md5 作为 sign */
+/* App 端签�?参数�?key 排序 urlencode 拼接 + appsec �?md5 作为 sign */
 #define APP_KEY "1d8b6e7d45233436"
 #define APP_SEC "560c52ccd288fed045859ed18bffd973"
 
@@ -716,12 +704,10 @@ static int app_sign(const char **keys, const char **vals, int n,
 	return (w < 0 || (size_t)w >= outlen) ? -1 : 0;
 }
 
-/* 搜索走手机 App 接口(appkey 签名),避开 web 端 WAF */
-/* web 端 WBI 搜索(只搜视频)。返回的每条结果都带真正的 bvid,
- * 比 App 端从 param 拼 av 号可靠得多——App 混合列表的 param 拼出的号
- * 实测有一批查任何接口都 -404(视频在浏览器里明明能放)。
- * 早期没带 WBI 签名 + buvid 时这个接口被 WAF 挡,现在两样都有,可以走了。
- * 失败(被 WAF/风控拒)则回落 App 端接口。 */
+/* 搜索走手�?App 接口(appkey 签名),避开 web �?WAF */
+/* web �?WBI 搜索(只搜视频)。返回的每条结果都带真正�?bvid,
+ * �?App 端从 param �?av 号可靠得多——App 混合列表�?param 拼出的号
+ * 实测有一批查任何接口�?-404(视频在浏览器里明明能�?�? * 早期没带 WBI 签名 + buvid 时这个接口被 WAF �?现在两样都有,可以走了�? * 失败(�?WAF/风控�?则回�?App 端接口�?*/
 static int search_web(const char *keyword, int page, BiliVideo *out, int max,
                       int *count) {
 	if (!s_mixin[0] && fetch_nav() != 0) return -1;
@@ -800,7 +786,7 @@ int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *cou
 	Json *j = api_get(url, &body);
 	if (!j) return -1;
 
-	/* App 接口的结果结构随版本变化,依次尝试已知的几种路径 */
+	/* App 接口的结果结构随版本变化,依次尝试已知的几种路�?*/
 	static const char *paths[] = {
 		"data.item",           /* 新版:混合结果列表 */
 		"data.items.archive",  /* 旧版:分类结果 */
@@ -821,10 +807,8 @@ int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *cou
 	}
 	for (int i = 0; i < n && *count < max; i++) {
 		int el = json_arr_at(j, arr, i);
-		/* 混合结果里不只有视频:还有用户、直播间、番剧、专栏、广告……
-		 * 它们的 param 是 mid/房间号/season id 之类,拼成 av 号必然查不到
-		 * cid。goto 字段标记类型,只留 "av"(视频);没有 goto 字段的
-		 * 结构(旧版分类接口)本身就全是视频,放行 */
+		/* 混合结果里不只有视频:还有用户、直播间、番剧、专栏、广告…�?		 * 它们�?param �?mid/房间�?season id 之类,拼成 av 号必然查不到
+		 * cid。goto 字段标记类型,只留 "av"(视频);没有 goto 字段�?		 * 结构(旧版分类接口)本身就全是视�?放行 */
 		{
 			char go[24] = {0};
 			if (json_get_str(j, el, "goto", go, sizeof(go)) && go[0] &&
@@ -856,7 +840,7 @@ int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *cou
 		char dur[24] = {0};
 		if (json_get_str(j, el, "duration", dur, sizeof(dur)))
 			v->duration = parse_duration(dur);
-		/* App 接口给 aid(param 字段);bvid 有则用,无则记 "av<aid>" */
+		/* App 接口�?aid(param 字段);bvid 有则�?无则�?"av<aid>" */
 		bool from_bvid = true;
 		if (!json_get_str(j, el, "bvid", v->bvid, sizeof(v->bvid)) ||
 		    !v->bvid[0]) {
@@ -866,14 +850,13 @@ int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *cou
 				json_get_str(j, el, "aid", aid, sizeof(aid));
 			if (aid[0] && aid[0] >= '0' && aid[0] <= '9')
 				snprintf(v->bvid, sizeof(v->bvid), "av%s", aid);
-			else if (aid[0] == 'B')  /* param 可能直接是 bvid */
+			else if (aid[0] == 'B')  /* param 可能直接�?bvid */
 				snprintf(v->bvid, sizeof(v->bvid), "%s", aid);
 		}
 		if (v->bvid[0])
 			printf("search[%d]: %s (%s)\n", *count, v->bvid,
 			       from_bvid ? "bvid" : "param");
-		/* 视频必有时长;用户/直播间/番剧卡片没有(或解析为 0)。
-		 * goto 过滤漏掉的非视频条目,大多数在这一层被拦住 */
+		/* 视频必有时长;用户/直播�?番剧卡片没有(或解析为 0)�?		 * goto 过滤漏掉的非视频条目,大多数在这一层被拦住 */
 		if (v->duration <= 0 && v->views < 0) {
 			printf("search: skip no-duration item\n");
 			continue;
@@ -885,10 +868,8 @@ int bili_search(const char *keyword, int page, BiliVideo *out, int max, int *cou
 	return 0;
 }
 
-/* 查 cid 有三个接口,风控严格程度不同。web 端 view 对"敏感"内容 +
- * 非浏览器指纹的请求经常直接回 -404(视频明明存在,浏览器能看)。
- * 所以依次尝试:web view → pagelist(轻量、风控最松)→ App 端签名接口
- * (与搜索同一套 appkey,已验证能过) */
+/* �?cid 有三个接�?风控严格程度不同。web �?view �?敏感"内容 +
+ * 非浏览器指纹的请求经常直接回 -404(视频明明存在,浏览器能�?�? * 所以依次尝�?web view �?pagelist(轻量、风控最�?�?App 端签名接�? * (与搜索同一�?appkey,已验证能�? */
 
 static int get_cid_webview(const char *bvid, int64_t *cid, int64_t *aid) {
 	char url[256];
@@ -930,7 +911,7 @@ static int get_cid_pagelist(const char *bvid, int64_t *cid) {
 }
 
 static int get_cid_appview(const char *bvid, int64_t *cid, int64_t *aid) {
-	if (!(bvid[0] == 'a' && bvid[1] == 'v')) return -1; /* 该接口只吃 aid */
+	if (!(bvid[0] == 'a' && bvid[1] == 'v')) return -1; /* 该接口只�?aid */
 	char ts[16];
 	snprintf(ts, sizeof(ts), "%ld", (long)net_now());
 	const char *keys[] = { "aid", "appkey", "build", "mobi_app",
@@ -961,20 +942,16 @@ int bili_get_cid(const char *bvid, int64_t *cid, int64_t *aid) {
 	return -1;
 }
 
-/* ---------- 分 P 列表 ----------
+/* ---------- �?P 列表 ----------
  *
- * 两条路都试:
- *   x/player/pagelist          —— 只返回分 P 数组,轻量、风控最松
- *   x/web-interface/view       —— data.pages[],和 cid 查询同一个接口
- *
- * 顺序和 bili_get_cid 相反(那边先 view 后 pagelist):这里要的就是
+ * 两条路都�?
+ *   x/player/pagelist          —�?只返回分 P 数组,轻量、风控最�? *   x/web-interface/view       —�?data.pages[],�?cid 查询同一个接�? *
+ * 顺序�?bili_get_cid 相反(那边�?view �?pagelist):这里要的就是
  * **整份数组**,pagelist 天生只返回它,响应小一个数量级;view 会把
- * 简介、UP 主、统计、推荐位全带上,几 P 的视频也要几十 KB。
- * 一个 200 P 的合集,view 那条路的 JSON 能到几百 KB —— 3DS 上光解析
- * 就是明显的一顿,而里面 99% 的字段这里一个都不用。
- *
- * 数组里的元素形状两边一样({cid, page, part, duration}),
- * 所以解析共用一份代码。 */
+ * 简介、UP 主、统计、推荐位全带�?�?P 的视频也要几�?KB�? * 一�?200 P 的合�?view 那条路的 JSON 能到几百 KB —�?3DS 上光解析
+ * 就是明显的一�?而里�?99% 的字段这里一个都不用�? *
+ * 数组里的元素形状两边一�?{cid, page, part, duration}),
+ * 所以解析共用一份代码�?*/
 static int parse_page_array(const Json *j, int arr, BiliPage *out, int max,
                             int *count) {
 	int n = json_arr_len(j, arr);
@@ -1035,8 +1012,8 @@ int bili_pagelist(const char *bvid, BiliPage *out, int max, int *count) {
 }
 
 /* CC 字幕:x/player/wbi/v2 拿字幕轨列表,再拉正文 JSON */
-/* 上次成功的请求方案(0=还没试过)。412 只在部分方案上发生,
- * 试出来之后就固定走那一条,不再每次从头试。 */
+/* 上次成功的请求方�?0=还没试过)�?12 只在部分方案上发�?
+ * 试出来之后就固定走那一�?不再每次从头试�?*/
 static int s_sub_variant = 0;
 
 int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
@@ -1047,7 +1024,7 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 	char cidstr[24], aidstr[24];
 	i64_to_str(cid, cidstr);
 	i64_to_str(aid, aidstr);
-	/* 具体视频页的 Referer:风控严的接口不认站点根 */
+	/* 具体视频页的 Referer:风控严的接口不认站点�?*/
 	char ref[64];
 	snprintf(ref, sizeof(ref), "https://www.bilibili.com/video/%s/", bvid);
 
@@ -1057,23 +1034,19 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 	Json *j = NULL;
 
 	/* ---- 方案阶梯 ----
-	 * 这个接口恒 412,而同样带 WBI 签名的搜索/推荐一切正常,
-	 * 说明签名算法没问题,是**这一个接口的风控**另有要求。
-	 * 到底缺什么无法从外部推断,所以按「最像网页端」到「最宽松」
-	 * 依次尝试,每次把结果打出来,成功后记住方案号不再重试。
-	 *   1 = aid + bvid,isGaiaAvoided=true,具体视频页 Referer + Origin
-	 *   2 = 仅 bvid,isGaiaAvoided=false,站点根 Referer(原方案)
-	 *   3 = 老接口 x/player/v2(不带 WBI,风控宽松) */
+	 * 这个接口�?412,而同样带 WBI 签名的搜�?推荐一切正�?
+	 * 说明签名算法没问�?�?*这一个接口的风控**另有要求�?	 * 到底缺什么无法从外部推断,所以按「最像网页端」到「最宽松�?	 * 依次尝试,每次把结果打出来,成功后记住方案号不再重试�?	 *   1 = aid + bvid,isGaiaAvoided=true,具体视频�?Referer + Origin
+	 *   2 = �?bvid,isGaiaAvoided=false,站点�?Referer(原方�?
+	 *   3 = 老接�?x/player/v2(不带 WBI,风控宽松) */
 	if (s_sub_variant)
 		printf("sub: locked at try%d (restart app to re-probe)\n", s_sub_variant);
 	for (int v = (s_sub_variant ? s_sub_variant : 1); v <= 3 && !j; v++) {
 		if (v == 1) {
-			/* 网页播放器实际发的就是 aid+cid;bvid 一并带上无害。
-			 * isGaiaAvoided 网页端发 true */
+			/* 网页播放器实际发的就�?aid+cid;bvid 一并带上无害�?			 * isGaiaAvoided 网页端发 true */
 			const char *k[] = { "aid", "bvid", "cid",
 			                    "isGaiaAvoided", "web_location" };
 			const char *val[] = { aidstr, bvid, cidstr, "true", "1315873" };
-			int nk = aid ? 5 : 4;          /* 没有 aid 就退化成 4 个参数 */
+			int nk = aid ? 5 : 4;          /* 没有 aid 就退化成 4 个参�?*/
 			const char *k2[] = { "bvid", "cid", "isGaiaAvoided", "web_location" };
 			const char *v2[] = { bvid, cidstr, "true", "1315873" };
 			if (wbi_sign(aid ? k : k2, aid ? val : v2, nk, s_mixin,
@@ -1100,9 +1073,8 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 		}
 		if (!j) {
 			printf("sub: try%d failed (%s)\n", v, bili_last_error());
-			/* 记住的方案失效了(风控策略变了):忘掉它,
-			 * 本次继续往后试,下次调用自然从 1 重新探。
-			 * 注意别在这里改 v 回退重来——那会在方案 1 上死循环 */
+			/* 记住的方案失效了(风控策略变了):忘掉�?
+			 * 本次继续往后试,下次调用自然�?1 重新探�?			 * 注意别在这里�?v 回退重来——那会在方案 1 上死循环 */
 			s_sub_variant = 0;
 		} else {
 			s_sub_variant = v;
@@ -1113,21 +1085,17 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 		printf("sub: all variants failed\n");
 		return -1;
 	}
-	{	/* 身份校验:响应里的 bvid/cid 必须与请求一致。
-		 * "有时字幕是别的视频的、但 1/4 概率又是对的" —— 说明参数没错,
-		 * 是响应有时对不上号,这里当场拆穿并放弃,绝不显示错的字幕。
-		 *
-		 * 注意校验有个静默漏洞:响应里**根本没有** bvid/cid 时,
-		 * rcid=0 且 rbvid 为空,下面的 bad 判定全是假 —— 等于没校验。
-		 * 老接口正是这种情况的高发地(它可以只回字幕字段)。
-		 * 所以走了回落路径就要求必须能核对上,核不上一律不用:
-		 * 宁可没字幕,也不能给一份别的视频的字幕。 */
+	{	/* 身份校验:响应里的 bvid/cid 必须与请求一致�?		 * "有时字幕是别的视频的、但 1/4 概率又是对的" —�?说明参数没错,
+		 * 是响应有时对不上�?这里当场拆穿并放�?绝不显示错的字幕�?		 *
+		 * 注意校验有个静默漏洞:响应�?*根本没有** bvid/cid �?
+		 * rcid=0 �?rbvid 为空,下面�?bad 判定全是�?—�?等于没校验�?		 * 老接口正是这种情况的高发�?它可以只回字幕字�?�?		 * 所以走了回落路径就要求必须能核对上,核不上一律不�?
+		 * 宁可没字�?也不能给一份别的视频的字幕�?*/
 		int64_t rcid = 0;
 		char rbvid[24] = {0};
 		json_get_int(j, -1, "data.cid", &rcid);
 		json_get_str(j, -1, "data.bvid", rbvid, sizeof(rbvid));
 		char rcs[24];
-		i64_to_str(rcid, rcs);       /* 不能用 %ld:3DS 的 long 只有 32 位 */
+		i64_to_str(rcid, rcs);       /* 不能�?%ld:3DS �?long 只有 32 �?*/
 		printf("sub: resp bvid=%s cid=%s%s\n",
 		       rbvid[0] ? rbvid : "-", rcs, legacy ? " (legacy)" : "");
 		bool bad = (rcid && rcid != cid) ||
@@ -1145,7 +1113,7 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 		}
 	}
 	char sub_url[600] = {0};
-	/* 结构随版本有两种:data.subtitle.subtitles(新)/ data.subtitles(旧) */
+	/* 结构随版本有两种:data.subtitle.subtitles(�?/ data.subtitles(�? */
 	int arr = json_find(j, -1, "data.subtitle.subtitles");
 	if (json_arr_len(j, arr) <= 0)
 		arr = json_find(j, -1, "data.subtitles");
@@ -1157,8 +1125,7 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 	             sizeof(need_login));
 	printf("subtitle tracks=%d need_login=%s\n", n,
 	       need_login[0] ? need_login : "?");
-	/* 只认中文轨:人工(zh-*)优先,没有则用 AI 中文(ai-zh)。
-	 * 曾写成 "zh 开头 || 还没选到",后半句把英/日轨也抓了进来 */
+	/* 只认中文�?人工(zh-*)优先,没有则用 AI 中文(ai-zh)�?	 * 曾写�?"zh 开�?|| 还没选到",后半句把�?日轨也抓了进�?*/
 	char ai_url[600] = {0};
 	s_sub_is_ai = false;
 	for (int i = 0; i < n; i++) {
@@ -1181,25 +1148,20 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 	json_free(j);
 	free(body);
 	if (!sub_url[0]) {
-		/* B 站已改为字幕必须登录:未登录时 subtitle_url 一律为空 */
+		/* B 站已改为字幕必须登录:未登录时 subtitle_url 一律为�?*/
 		printf(bili_logged_in() ? "no subtitle track\n"
 		                        : "subtitle needs login\n");
 		return -1;
 	}
-	/* 【最后一道闸:URL 自身要能证明它属于本视频】
-	 * 前面校验的是「元数据响应的 bvid/cid 对得上」,但真正决定内容的是
-	 * subtitle_url。实测出现过元数据对得上、字幕内容却是别的视频的情况,
-	 * 说明中间还有一环会串。
-	 * 好在 AI 字幕(ai-zh)的 URL 路径里直接嵌着 aid/cid ——
-	 * 那就直接在 URL 里找本视频的 cid,找不到就不要。
-	 * 人工字幕的 URL 是内容哈希,没有 id 可查,只能放行(但会打出来)。 */
+	/* 【最后一道闸:URL 自身要能证明它属于本视频�?	 * 前面校验的是「元数据响应�?bvid/cid 对得上�?但真正决定内容的�?	 * subtitle_url。实测出现过元数据对得上、字幕内容却是别的视频的情况,
+	 * 说明中间还有一环会串�?	 * 好在 AI 字幕(ai-zh)�?URL 路径里直接嵌着 aid/cid —�?	 * 那就直接�?URL 里找本视频的 cid,找不到就不要�?	 * 人工字幕�?URL 是内容哈�?没有 id 可查,只能放行(但会打出�?�?*/
 	if (strstr(sub_url, "ai_subtitle") && !strstr(sub_url, cidstr)) {
 		printf("sub: URL has no cid=%s -> reject\n", cidstr);
 		ui_log_ascii("bad sub url: ", sub_url, 70);
 		return -1;
 	}
 	printf("sub url: %.60s\n", sub_url);
-	fix_pic_url(sub_url, sizeof(sub_url));  /* 同样是协议相对 URL */
+	fix_pic_url(sub_url, sizeof(sub_url));  /* 同样是协议相�?URL */
 	ui_log_ascii("sub url: ", sub_url, 70);
 	HttpResponse res;
 	if (net_get(sub_url, &res) != 0) {
@@ -1217,17 +1179,17 @@ int bili_subtitle_fetch(const char *bvid, int64_t aid, int64_t cid,
 	return 0;
 }
 
-/* 观看进度上报(x/v2/history/report):让 3DS 上看的视频出现在
- * 账号的历史记录里,手机/网页端能接着看 */
+/* 观看进度上报(x/v2/history/report):�?3DS 上看的视频出现在
+ * 账号的历史记录里,手机/网页端能接着�?*/
 int bili_report_history(int64_t aid, int64_t cid, int progress_s) {
 	const char *csrf = net_get_cookie("bili_jct");
 	if (!csrf || !csrf[0] || !aid || !cid) {
-		/* 每个视频只提一次,别刷屏。缺 bili_jct 是常态(见 bili_qr_poll),
-		 * 静默返回的话用户只会觉得「历史记录莫名其妙不同步」 */
+		/* 每个视频只提一�?别刷屏。缺 bili_jct 是常�?�?bili_qr_poll),
+		 * 静默返回的话用户只会觉得「历史记录莫名其妙不同步�?*/
 		static int64_t warned_cid = 0;
 		if ((!csrf || !csrf[0]) && cid && cid != warned_cid) {
 			warned_cid = cid;
-			printf("history: 无 bili_jct,本次不上报(需手动导入)\n");
+			printf("history: �?bili_jct,本次不上�?需手动导入)\n");
 		}
 		return -1;
 	}
@@ -1261,17 +1223,16 @@ int bili_report_history(int64_t aid, int64_t cid, int progress_s) {
 
 bool bili_subtitle_is_ai(void) { return s_sub_is_ai; }
 
-/* 发弹幕(x/v2/dm/post,需登录 + csrf=bili_jct cookie) */
+/* 发弹�?x/v2/dm/post,需登录 + csrf=bili_jct cookie) */
 int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
                       const char *msg) {
 	const char *csrf = net_get_cookie("bili_jct");
 	if (!csrf || !csrf[0]) {
-		/* 扫码登录拿不到 bili_jct(3DS 的 httpc 读不全 Set-Cookie,
-		 * 详见 bili_qr_poll 里的说明)。这不是「没登录」,别这么写 ——
-		 * 用户明明看得见自己的用户名,提示说未登录只会让他反复重登。 */
+		/* 扫码登录拿不�?bili_jct(3DS �?httpc 读不�?Set-Cookie,
+		 * 详见 bili_qr_poll 里的说明)。这不是「没登录�?别这么写 —�?		 * 用户明明看得见自己的用户�?提示说未登录只会让他反复重登�?*/
 		snprintf(s_last_err, sizeof(s_last_err),
-		         "发弹幕需手动导入 bili_jct,见 README");
-		printf("dm post: no bili_jct (需手动导入,扫码登录拿不到)\n");
+		         "发弹幕需手动导入 bili_jct,�?README");
+		printf("dm post: no bili_jct (需手动导入,扫码登录拿不�?\n");
 		return -1;
 	}
 	if (!aid || !cid || !msg || !msg[0]) {
@@ -1308,7 +1269,7 @@ int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
 		snprintf(s_last_err, sizeof(s_last_err), "HTTP %d", res.status);
 		printf("dm post: http %d\n", res.status);
 	} else if (!res.data) {
-		snprintf(s_last_err, sizeof(s_last_err), "空响应");
+		snprintf(s_last_err, sizeof(s_last_err), "空响�?);
 	} else {
 		ui_log_ascii("dm resp: ", res.data, 90);   /* 原始响应,最有用 */
 		Json *j = json_parse(res.data, res.len);
@@ -1323,7 +1284,7 @@ int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
 				char m[80] = {0};
 				json_get_str(j, -1, "message", m, sizeof(m));
 				snprintf(s_last_err, sizeof(s_last_err),
-				         "%ld %s", (long)code, m[0] ? m : "(无描述)");
+				         "%ld %s", (long)code, m[0] ? m : "(无描�?");
 			}
 			json_free(j);
 		}
@@ -1333,26 +1294,24 @@ int bili_send_danmaku(int64_t aid, int64_t cid, int progress_ms,
 	return rc;
 }
 
-/* mcdn/p2p 节点对非浏览器客户端基本连不上,要避开 */
+/* mcdn/p2p 节点对非浏览器客户端基本连不�?要避开 */
 static bool is_bad_cdn(const char *url) {
 	return strstr(url, "mcdn.") || strstr(url, "szbdyd") || strstr(url, ".p2p");
 }
 
-/* 从 playurl 响应里取 durl mp4 直链,优先正规 upos CDN */
+/* �?playurl 响应里取 durl mp4 直链,优先正规 upos CDN */
 /* 【要了什么、给了什么】接口对不认识的 qn 不会报错,而是**给一个它认为
- * 最接近的档位**。我们只取 durl 的话,这种「要 240P 给 360P」完全静默 ——
- * 老机型上表现就是「明明选了 240P 却还是卡」,而设置页显示得好好的。
- * data.quality 是服务端实际给的那一档,accept_quality 是它愿意给的全部。 */
+ * 最接近的档�?*。我们只�?durl 的话,这种「要 240P �?360P」完全静�?—�? * 老机型上表现就是「明明选了 240P 却还是卡�?而设置页显示得好好的�? * data.quality 是服务端实际给的那一�?accept_quality 是它愿意给的全部�?*/
 static void log_quality(Json *j, int want) {
 	int64_t got = -1;
 	json_get_int(j, -1, "data.quality", &got);
 	if (got < 0) json_get_int(j, -1, "quality", &got);
-	if (got < 0) { ui_trace("playurl: 要 qn=%d,响应里没有 quality 字段", want); return; }
+	if (got < 0) { ui_trace("playurl: �?qn=%d,响应里没�?quality 字段", want); return; }
 	if ((int)got == want) {
 		ui_trace("playurl: qn=%d 如愿", want);
 		return;
 	}
-	/* 不一致时把可选档位也列出来 —— 直接回答「那这个视频到底有没有 240P」 */
+	/* 不一致时把可选档位也列出�?—�?直接回答「那这个视频到底有没�?240P�?*/
 	char acc[96] = {0};
 	size_t o = 0;
 	for (int i = 0; i < 8 && o + 8 < sizeof(acc); i++) {
@@ -1362,7 +1321,7 @@ static void log_quality(Json *j, int want) {
 		if (!json_get_int(j, -1, path, &q) || q < 0) break;
 		o += (size_t)snprintf(acc + o, sizeof(acc) - o, "%s%d", o ? "," : "", (int)q);
 	}
-	ui_trace("playurl: 要 qn=%d,给的是 %d(可选:%s)",
+	ui_trace("playurl: �?qn=%d,给的�?%d(可�?%s)",
 	         want, (int)got, acc[0] ? acc : "未知");
 }
 
@@ -1378,12 +1337,12 @@ static bool extract_durl(Json *j, char *url_out, size_t urllen, int64_t *tl_ms) 
 		*tl_ms = tl;
 	}
 	char cand[2048];
-	/* 主地址 + 备选地址逐个试,取第一个非 p2p 的 */
+	/* 主地址 + 备选地址逐个�?取第一个非 p2p �?*/
 	const char *paths[] = {
 		"data.durl[0].url",
 		"data.durl[0].backup_url[0]",
 		"data.durl[0].backup_url[1]",
-		/* App 端 playurl 部分版本不带 data 包装,durl 直接在根上 */
+		/* App �?playurl 部分版本不带 data 包装,durl 直接在根�?*/
 		"durl[0].url",
 		"durl[0].backup_url[0]",
 	};
@@ -1423,13 +1382,13 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 	char *body = NULL;
 	Json *j = NULL;
 
-	/* 每一级都留声。三级方案里任何一级"没走"和"走了没成"表现一样(都是往下掉),
-	 * 事后只看最终返回值分不出是哪一级出的问题,更分不出有没有真的发过请求 */
+	/* 每一级都留声。三级方案里任何一�?没走"�?走了没成"表现一�?都是往下掉),
+	 * 事后只看最终返回值分不出是哪一级出的问�?更分不出有没有真的发过请�?*/
 	u64 t_enter = osGetTime();
 
-	/* 1) 标准 web 端 WBI 签名接口,fnval=1 要 durl mp4(登录后 360P/480P 可用) */
+	/* 1) 标准 web �?WBI 签名接口,fnval=1 �?durl mp4(登录�?360P/480P 可用) */
 	bool is_av = (bvid[0] == 'a' && bvid[1] == 'v');
-	if (!s_mixin[0]) ui_trace("playurl: 无 WBI key,先取 nav");
+	if (!s_mixin[0]) ui_trace("playurl: �?WBI key,先取 nav");
 	if (s_mixin[0] || fetch_nav() == 0) {
 		const char *keys[] = { is_av ? "avid" : "bvid", "cid", "qn", "fnval", "fnver", "fourk" };
 		const char *vals[] = { is_av ? bvid + 2 : bvid, cidstr, qnstr, "1", "0", "0" };
@@ -1438,7 +1397,7 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 			snprintf(url, sizeof(url), "%s/api/x/player/wbi/playurl?%s", net_relay_url(), query);
 			u64 t0 = osGetTime();
 			j = api_get(url, &body);
-			ui_trace("playurl 一级(wbi): %s %dms %s", j ? "有响应" : "失败",
+			ui_trace("playurl 一�?wbi): %s %dms %s", j ? "有响�? : "失败",
 			         (int)(osGetTime() - t0), j ? "" : s_last_err);
 			if (j) {
 				log_quality(j, qn);
@@ -1446,18 +1405,18 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 				json_free(j);
 				free(body);
 				if (ok) return 0;
-				ui_trace("playurl 一级: 响应里没有可用 durl");
+				ui_trace("playurl 一�? 响应里没有可�?durl");
 			} else {
 				s_mixin[0] = 0; /* 签名 key 可能过期,下次重取 */
 			}
 		} else {
-			ui_trace("playurl 一级: wbi 签名失败(跳过,未发请求)");
+			ui_trace("playurl 一�? wbi 签名失败(跳过,未发请求)");
 		}
 	} else {
-		ui_trace("playurl 一级: 无 WBI key 且 nav 也失败(跳过,未发请求)");
+		ui_trace("playurl 一�? �?WBI key �?nav 也失�?跳过,未发请求)");
 	}
 
-	/* 2) 退回 html5 免登录接口 */
+	/* 2) 退�?html5 免登录接�?*/
 	printf("wbi playurl failed, trying html5...\n");
 	snprintf(url, sizeof(url),
 	         "%s/api/x/player/playurl?"
@@ -1468,7 +1427,7 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 	{
 		u64 t0 = osGetTime();
 		j = api_get(url, &body);
-		ui_trace("playurl 二级(html5): %s %dms %s", j ? "有响应" : "失败",
+		ui_trace("playurl 二级(html5): %s %dms %s", j ? "有响�? : "失败",
 		         (int)(osGetTime() - t0), j ? "" : s_last_err);
 	}
 	if (j) {
@@ -1477,14 +1436,14 @@ int bili_get_play_url_ex(const char *bvid, int64_t cid, int qn, char *url_out, s
 		json_free(j);
 		free(body);
 		if (ok) return 0;
-		ui_trace("playurl 二级: 响应里没有可用 durl");
+		ui_trace("playurl 二级: 响应里没有可�?durl");
 	}
 
-	/* 3) App 端 appkey 签名接口:web 端风控放不过的视频走这里
-	 *(与搜索/cid 兜底同一套 appkey,已验证能过)。只吃 aid,
-	 * bvid 形式没有 aid 可用就到此为止 */
+	/* 3) App �?appkey 签名接口:web 端风控放不过的视频走这里
+	 *(与搜�?cid 兜底同一�?appkey,已验证能�?。只�?aid,
+	 * bvid 形式没有 aid 可用就到此为�?*/
 	if (!is_av) {
-		ui_trace("playurl: BV 号,三级方案不适用,放弃(共 %dms)",
+		ui_trace("playurl: BV �?三级方案不适用,放弃(�?%dms)",
 		         (int)(osGetTime() - t_enter));
 		return -1;
 	}
@@ -1540,7 +1499,7 @@ int bili_qr_poll(const char *qrcode_key, int *code) {
 	if (!ok) return -1;
 	*code = (int)c;
 	if (*code == 0) {
-		/* 服务端已自动拦截 Set-Cookie 并持久化到 .env,刷新 nav 同步登录态与 mid */
+		/* 服务端已自动拦截 Set-Cookie 并持久化�?.env,刷新 nav 同步登录态与 mid */
 		s_mid = 0;
 		s_mixin[0] = 0;
 		fetch_nav();
