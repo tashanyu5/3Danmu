@@ -3718,8 +3718,8 @@ static int player_play_inner(const char *url, const char *title) {
 				ui_text_clipped(14, 7, UI_SHARP, UI_COL_WHITE,
 				                (title && title[0]) ? title : "正在播放", 224);
 				ui_text(244, 7, UI_SHARP,
-				        s_pref_autonext ? UI_COL_ACCENT : UI_COL_DIM,
-				        s_pref_autonext ? "连播:开" : "连播:关");
+				        s_pref_auto_next_fav ? UI_COL_ACCENT : UI_COL_DIM,
+				        s_pref_auto_next_fav ? "连播:开" : "连播:关");
 
 				char tbuf[80];
 				double shown_pos = dragging ? drag_pos
