@@ -546,11 +546,6 @@ static void open_relay_menu(void) {
 	snprintf(prev_url, sizeof(prev_url), "%s", net_relay_url());
 
 	while (aptMainLoop()) {
-		if (s_show_first_guide) {
-			s_show_first_guide = false;
-			show_relay_guide_modal(false);
-			continue;
-		}
 		hidScanInput();
 		u32 kd = hidKeysDown();
 		touchPosition tp = { 0, 0 };
@@ -627,11 +622,6 @@ static void open_relay_menu(void) {
 
 static void show_relay_guide_modal(bool is_playback_block) {
 	while (aptMainLoop()) {
-		if (s_show_first_guide) {
-			s_show_first_guide = false;
-			show_relay_guide_modal(false);
-			continue;
-		}
 		hidScanInput();
 		u32 kd = hidKeysDown();
 		touchPosition tp = { 0, 0 };
@@ -990,11 +980,6 @@ static void do_login(void) {
 	Thread pth = NULL;
 
 	while (aptMainLoop()) {
-		if (s_show_first_guide) {
-			s_show_first_guide = false;
-			show_relay_guide_modal(false);
-			continue;
-		}
 		hidScanInput();
 		u32 kd = hidKeysDown();
 		if ((kd & KEY_B) || net_is_shutting_down() || aptShouldClose()) {
