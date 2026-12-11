@@ -23,6 +23,7 @@
 #include "settings.h"
 #include "thumb.h"
 #include "subtitle.h"
+#include "coin3d.h"
 #include "vendor/qrcodegen.h"
 
 #define MAX_LIST 20
@@ -48,7 +49,7 @@ unsigned int __stacksize__ = 256 * 1024;
 u32 __ctru_linear_heap_size = 25 * 1024 * 1024;
 
 typedef enum { MODE_POPULAR, MODE_RECOMMEND, MODE_SEARCH,
-               MODE_HISTORY, MODE_FAV } ListMode;
+               MODE_HISTORY, MODE_FAV, MODE_TOVIEW } ListMode;
 
 static BiliVideo s_list[MAX_LIST];
 /* 【为什么要多一份 10KB 的暂存】接口层一进来就把 *count 清零、再逐条填,
@@ -70,7 +71,7 @@ static int  s_page = 1;
  * 而接口不会提前告诉你 —— 只能翻到空页那一下才知道。记住它,是为了
  * 之后再按 R 不必再发一次注定为空的请求。换频道/换关键词要清零。 */
 static int  s_page_end = 0;
-static ListMode s_mode = MODE_RECOMMEND;   /* 默认进推荐(和官方 App 一致) */
+static ListMode s_mode = MODE_POPULAR;     /* 默认聚焦热门 */
 static int s_hl_mode = -1;        /* 高亮覆盖:点击后立刻亮新的(-1=跟随 s_mode) */
 static char s_keyword[128] = {0};
 static char s_status[192] = "";
@@ -161,6 +162,7 @@ static int list_fetch_job(void *unused) {
 	case MODE_RECOMMEND: return bili_recommend(s_page, s_stage, MAX_LIST, &s_stage_n);
 	case MODE_HISTORY: return bili_history(s_page, s_stage, MAX_LIST, &s_stage_n);
 	case MODE_FAV:     return bili_fav_list(s_fav_media_id, s_page, s_stage, MAX_LIST, &s_stage_n, &s_fav_has_more);
+	case MODE_TOVIEW:  return bili_toview(s_page, s_stage, MAX_LIST, &s_stage_n);
 	default:           return bili_popular(s_page, s_stage, MAX_LIST, &s_stage_n);
 	}
 }
@@ -357,8 +359,11 @@ static void draw_list(void) {
 			ui_text_clipped(110, y + 42, UI_SHARP, UI_COL_DIM, meta, 286);
 		}
 	}
-	if (s_count == 0)
-		ui_text(120, 110, UI_SHARP, UI_COL_DIM, s_status);
+	if (s_count == 0) {
+		coin3d_draw();
+		float sw = ui_text_width(s_status, UI_SHARP);
+		ui_text_z(200.0f - sw * 0.5f, 206, 0.7f, UI_SHARP, UI_COL_DIM, s_status);
+	}
 
 	/* 顶栏:z 抬到行文字(0.5)之上才能真正遮住上浮的行 */
 	ui_rect_z(0, 0, 0.6f, 400, 26, UI_COL_ACCENT);
@@ -377,6 +382,9 @@ static void draw_list(void) {
 		snprintf(title, sizeof(title), "收藏: %s  P%d",
 		         s_fav_title[0] ? s_fav_title : "默认收藏夹", s_page);
 		break;
+	case MODE_TOVIEW:
+		snprintf(title, sizeof(title), "稍后再看  P%d", s_page);
+		break;
 	default:
 		snprintf(title, sizeof(title), "热门  P%d", s_page);
 		break;
@@ -388,71 +396,106 @@ static void draw_list(void) {
 }
 
 typedef struct {
-	bool refresh, settings, hist, fav, popular, recommend;
+	bool refresh, settings, hist, fav, popular, recommend, toview, login;
 } ListActions;
+
+static void draw_menu_card(float x, float y, float w, float h, int spr,
+                           const char *label, bool active,
+                           bool touched, float tx, float ty, bool *out_hit) {
+	if (active) {
+		ui_draw_card(x, y, w, h, UI_COL_ACCENT, 0, UI_COL_ACCENT_D, 0.40f);
+	} else {
+		ui_draw_card(x, y, w, h, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
+	}
+	ui_draw_sprite(spr, x + 12.0f, y + (h - 16.0f) * 0.5f, 0.52f,
+	               active ? UI_COL_WHITE : UI_COL_ACCENT, 1.0f, 1.0f);
+	float th = ui_text_height(UI_SHARP);
+	ui_text_z(x + 34.0f, y + (h - th) * 0.5f - 1.0f, 0.55f, UI_SHARP,
+	          active ? UI_COL_WHITE : UI_COL_TEXT, label);
+	if (touched && tx >= x && tx < x + w && ty >= y && ty < y + h)
+		*out_hit = true;
+}
 
 static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act) {
 	ui_begin_bottom();
-	ui_text(10, 4, UI_SHARP, UI_COL_TEXT,
-	        bili_logged_in() ? "已登录(X切换)" : "未登录(X扫码)");
-	if (s_count == 0)
-		ui_text(108, 4, UI_SHARP, UI_COL_ACCENT, "加载失败?按 A 重试");
-	{	/* 底部状态条:在做什么 + 总进度 */
+
+	/* 顶栏:小电视图标 + 登录状态 + 圆角[刷新]按钮 */
+	ui_draw_sprite(UI_SPR_MINI_TV, 10.0f, 6.0f, 0.50f, 0, 1.0f, 1.0f);
+	char login_buf[96];
+	const char *uname = bili_username();
+	if (bili_logged_in())
+		snprintf(login_buf, sizeof(login_buf), "已登录: %s", uname ? uname : "中转就绪");
+	else
+		snprintf(login_buf, sizeof(login_buf), "未登录(点此扫码)");
+	ui_text_clipped(30.0f, 5.0f, UI_SHARP,
+	                bili_logged_in() ? UI_COL_TEXT : UI_COL_ACCENT,
+	                login_buf, 222.0f);
+	if (touched && tx >= 8.0f && tx < 252.0f && ty >= 2.0f && ty < 26.0f)
+		act->login = true;
+
+	ui_draw_card(258.0f, 4.0f, 52.0f, 20.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
+	{
+		float rw = ui_text_width("刷新", UI_SHARP);
+		ui_text_z(258.0f + (52.0f - rw) * 0.5f, 5.0f, 0.55f, UI_SHARP, UI_COL_TEXT, "刷新");
+	}
+	if (touched && tx >= 258.0f && tx < 310.0f && ty >= 4.0f && ty < 24.0f)
+		act->refresh = true;
+
+	/* 中部 2x3 暗色圆角网格卡片 */
+	int hl = (s_hl_mode >= 0) ? s_hl_mode : (int)s_mode;
+	bool hit = false;
+
+	draw_menu_card(10.0f, 32.0f, 145.0f, 44.0f, UI_SPR_COMPASS, "推荐",
+	               hl == MODE_RECOMMEND, touched, tx, ty, &hit);
+	if (hit) { act->recommend = true; s_hl_mode = MODE_RECOMMEND; hit = false; }
+
+	draw_menu_card(165.0f, 32.0f, 145.0f, 44.0f, UI_SPR_FLAME, "热门",
+	               hl == MODE_POPULAR, touched, tx, ty, &hit);
+	if (hit) { act->popular = true; s_hl_mode = MODE_POPULAR; hit = false; }
+
+	draw_menu_card(10.0f, 82.0f, 145.0f, 44.0f, UI_SPR_CLOCK, "历史",
+	               hl == MODE_HISTORY, touched, tx, ty, &hit);
+	if (hit) { act->hist = true; s_hl_mode = MODE_HISTORY; hit = false; }
+
+	draw_menu_card(165.0f, 82.0f, 145.0f, 44.0f, UI_SPR_STAR,
+	               s_mode == MODE_FAV ? "切换收藏夹" : "收藏",
+	               hl == MODE_FAV, touched, tx, ty, &hit);
+	if (hit) { act->fav = true; s_hl_mode = MODE_FAV; hit = false; }
+
+	draw_menu_card(10.0f, 132.0f, 145.0f, 44.0f, UI_SPR_GEAR, "设置",
+	               false, touched, tx, ty, &hit);
+	if (hit) { act->settings = true; hit = false; }
+
+	draw_menu_card(165.0f, 132.0f, 145.0f, 44.0f, UI_SPR_BOOKMARK, "稍后再看",
+	               hl == MODE_TOVIEW, touched, tx, ty, &hit);
+	if (hit) { act->toview = true; s_hl_mode = MODE_TOVIEW; hit = false; }
+
+	/* 底部状态或彩色按键提示栏(无 ZL/ZR) */
+	{
 		int done = 0, total = 0;
 		bool busy = thumb_progress(&done, &total);
-		ui_rect(10, 206, 300, 28, C2D_Color32(0x26, 0x26, 0x30, 0xFF));
-		if (s_busy[0]) {  /* 当前动作 或 上次失败原因 */
-			ui_text_clipped_z(18, 210, 0.55f, UI_SHARP, UI_COL_WHITE,
-			                  s_busy, 284);
+		if (s_busy[0]) {
+			ui_text_clipped(10.0f, 184.0f, UI_SHARP, UI_COL_ACCENT, s_busy, 300.0f);
 		} else if (busy && total > 0) {
-			/* 只写文字,不涂进度条:封面是逐张浮现的,列表本身就是进度,
-			 * 底下再来一条爬动的色块只是抢注意力 */
 			char pbuf[48];
 			snprintf(pbuf, sizeof(pbuf), "加载封面 %d/%d", done, total);
-			ui_text_z(18, 210, 0.55f, UI_SHARP, UI_COL_WHITE, pbuf);
-		} else {
-			/* 空闲时兼作按键说明(别再单画一行,会和条重叠——踩过) */
-			ui_text_z(18, 210, 0.55f, UI_SHARP, UI_COL_DIM,
-			          s_count ? (s_mode == MODE_FAV
-			                     ? "A播放 B切换收藏夹 Y搜索 L/R翻页"
-			                     : "A播放 Y搜索 ZL/ZR换频道 L/R翻页")
-			                  : "等待加载(A 重试)");
+			ui_text(10.0f, 184.0f, UI_SHARP, UI_COL_DIM, pbuf);
+		} else if (s_count == 0) {
+			ui_text(10.0f, 184.0f, UI_SHARP, UI_COL_ACCENT, "等待加载 (按 A 重试)");
 		}
 	}
-	/* 搜索/翻页没有按钮:Y 搜索、L/R 翻页(状态条有提示)。
-	 * 高亮 = s_hl_mode(点击后立刻切过去,连扫码登录期间也跟着走),
-	 * 未设置时跟随实际频道 s_mode */
-	int hl = (s_hl_mode >= 0) ? s_hl_mode : (int)s_mode;
-	if (ui_button(10, 32, 145, 40, "推荐",
-	              hl == MODE_RECOMMEND ? UI_COL_ACCENT : UI_COL_SEL,
-	              touched, tx, ty)) {
-		act->recommend = true;
-		s_hl_mode = MODE_RECOMMEND;
-	}
-	if (ui_button(165, 32, 145, 40, "热门",
-	              hl == MODE_POPULAR ? UI_COL_ACCENT : UI_COL_SEL,
-	              touched, tx, ty)) {
-		act->popular = true;
-		s_hl_mode = MODE_POPULAR;
-	}
-	if (ui_button(10, 80, 145, 40, "历史",
-	              hl == MODE_HISTORY ? UI_COL_ACCENT : UI_COL_SEL,
-	              touched, tx, ty)) {
-		act->hist = true;
-		s_hl_mode = MODE_HISTORY;
-	}
-	if (ui_button(165, 80, 145, 40,
-	              s_mode == MODE_FAV ? "切换收藏夹" : "收藏",
-	              hl == MODE_FAV ? UI_COL_ACCENT : UI_COL_SEL,
-	              touched, tx, ty)) {
-		act->fav = true;
-		s_hl_mode = MODE_FAV;
-	}
-	if (ui_button(10, 128, 145, 40, "设置", UI_COL_SEL, touched, tx, ty))
-		act->settings = true;
-	if (ui_button(165, 128, 145, 40, "刷新",
-	              UI_COL_SEL, touched, tx, ty))
-		act->refresh = true;
+
+	ui_draw_sprite(UI_SPR_KEY_A, 12.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(28.0f, 204.0f, UI_SHARP, UI_COL_DIM, "播放");
+	ui_draw_sprite(UI_SPR_KEY_Y, 68.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(84.0f, 204.0f, UI_SHARP, UI_COL_DIM, "搜索");
+	ui_draw_sprite(UI_SPR_KEY_X, 124.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(140.0f, 204.0f, UI_SHARP, UI_COL_DIM, "下一分集");
+	ui_draw_sprite(UI_SPR_KEY_L, 202.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_draw_sprite(UI_SPR_KEY_R, 217.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(233.0f, 204.0f, UI_SHARP, UI_COL_DIM, "翻页");
+	ui_draw_sprite(UI_SPR_KEY_DPAD, 272.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(288.0f, 204.0f, UI_SHARP, UI_COL_DIM, "频道");
 }
 
 /* ---------- 设置页 ----------
@@ -504,7 +547,7 @@ static void draw_settings(bool touched, bool holding, bool released,
 	const char *body = (f >= 0 && f < SET_N) ? rows[f].help
 	                 : "下屏点按修改。\n碰哪一项,这里就说明哪一项。";
 	char brand[48];
-	snprintf(brand, sizeof(brand), "3Danmu v%s   作者小红书 94133173379",
+	snprintf(brand, sizeof(brand), "BiliCTR v%s   Old 3DS 云端中转客户端",
 	         APP_VERSION);
 	ui_help_draw(ttl, body, "仅供学习交流  严禁用于商业用途", brand);
 
@@ -562,7 +605,8 @@ static void enter_fav_picker(void) {
 		set_status("", "fav folders cancelled");
 		s_busy[0] = 0;
 		s_hl_mode = -1;
-		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		if (!net_is_shutting_down()) coin3d_init();
+	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 		return;
 	}
 	if (r != 0 || s_fav_nfolders <= 0) {
@@ -570,7 +614,8 @@ static void enter_fav_picker(void) {
 		         r != 0 ? "收藏夹加载失败:%s" : "暂无可用收藏夹",
 		         bili_last_error());
 		s_hl_mode = -1;
-		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		if (!net_is_shutting_down()) coin3d_init();
+	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 		return;
 	}
 	s_busy[0] = 0;
@@ -584,6 +629,7 @@ static void enter_fav_picker(void) {
 	s_in_fav_pick = true;
 	ui_list_reset();
 	ui_list_set_focus(s_fav_pick_sel, s_fav_nfolders);
+	if (!net_is_shutting_down()) coin3d_init();
 	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 }
 
@@ -719,7 +765,8 @@ static void do_login(void) {
 	if (run_bg(qr_gen_job, NULL, "获取二维码中") != 0) {
 		if (!s_job_cancelled)
 			snprintf(s_busy, sizeof(s_busy), "获取二维码失败:%s", bili_last_error());
-		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		if (!net_is_shutting_down()) coin3d_init();
+	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 		return;
 	}
 	uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
@@ -727,7 +774,8 @@ static void do_login(void) {
 	if (!qrcodegen_encodeText(s_qr_url, tmp, qr, qrcodegen_Ecc_MEDIUM,
 	                          1, 10, qrcodegen_Mask_AUTO, true)) {
 		snprintf(s_busy, sizeof(s_busy), "二维码生成失败");
-		if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
+		if (!net_is_shutting_down()) coin3d_init();
+	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 		return;
 	}
 	s_busy[0] = 0;
@@ -807,6 +855,7 @@ static void do_login(void) {
 		ui_text(16, 110, UI_SHARP, UI_COL_DIM, expired ? "按 X 重新生成二维码   按 B 取消" : "按 B 取消返回");
 		ui_end();
 	}
+	if (!net_is_shutting_down()) coin3d_init();
 	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 }
 
@@ -951,6 +1000,7 @@ static void play_selected(void) {
 	s_playlist_next_idx = -1;
 	BiliVideo *v = s_playlist.active ? &s_playlist.items[s_playlist.current_index] : &s_list[s_sel];
 	thumb_stop();
+	coin3d_release();
 
 	for (;;) {
 
@@ -1061,6 +1111,7 @@ static void play_selected(void) {
 	/* 【系统正在关我们时别再启动封面下载】否则刚被掐掉的两个 loader 线程
 	 * 立刻又被拉起来,接着 thumb_exit 还得把它们收一遍 —— 白白拖长
 	 * "Closing software"。 */
+	if (!net_is_shutting_down()) coin3d_init();
 	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 	ui_trace_sync("exit-path: play_video done");
 }
@@ -1099,6 +1150,7 @@ int main(void) {
 	 * 挤占 HOME 菜单所在的那个核心 —— 它留在 play_stream 里就够了。 */
 	osSetSpeedupEnable(true);
 	ui_init();
+	coin3d_init();
 	/* HOME/睡眠钩子:挂起时暂停播放。不挂这个钩子的话,按 HOME 后
 	 * 下载和解码线程照跑,HOME 菜单卡、回来更卡 */
 	{
@@ -1143,7 +1195,7 @@ int main(void) {
 	g_force_sw = settings_get("force_sw", g_force_sw ? 1 : 0) != 0;
 	player_prefs_init();   /* 字幕开关/弹幕字号/字幕字号(存在 player.c) */
 
-	printf("3Danmu\ninit network...\n");
+	printf("BiliCTR\ninit network...\n");
 	if (R_FAILED(net_init())) {
 		printf("httpc init failed\n");
 	} else {
@@ -1292,11 +1344,21 @@ int main(void) {
 			}
 		}
 		if (kDown & KEY_L && s_page > 1) { s_page--; load_list(); }
-		if ((kDown & (KEY_ZL | KEY_ZR)) ||
+		if ((kDown & (KEY_DLEFT | KEY_DRIGHT)) ||
 		    ((kDown & KEY_SELECT) && !(hidKeysHeld() & KEY_START))) {
-			/* 频道循环只含 热门↔推荐;历史/收藏走下屏独立按钮。
-			 * SELECT 与 ZL/ZR 同功能,照顾没有 ZL/ZR 的老机型 */
-			s_mode = (s_mode == MODE_POPULAR) ? MODE_RECOMMEND : MODE_POPULAR;
+			/* 老 3DS 无 ZL/ZR: 十字键左右 / SELECT 切换常用频道 */
+			if (kDown & KEY_DLEFT) {
+				if (s_mode == MODE_POPULAR) s_mode = bili_logged_in() ? MODE_TOVIEW : MODE_RECOMMEND;
+				else if (s_mode == MODE_RECOMMEND) s_mode = MODE_POPULAR;
+				else if (s_mode == MODE_HISTORY) s_mode = MODE_RECOMMEND;
+				else if (s_mode == MODE_TOVIEW) s_mode = MODE_HISTORY;
+				else s_mode = MODE_POPULAR;
+			} else {
+				if (s_mode == MODE_POPULAR) s_mode = MODE_RECOMMEND;
+				else if (s_mode == MODE_RECOMMEND) s_mode = bili_logged_in() ? MODE_HISTORY : MODE_POPULAR;
+				else if (s_mode == MODE_HISTORY) s_mode = MODE_TOVIEW;
+				else s_mode = MODE_POPULAR;
+			}
 			s_hl_mode = -1;
 			s_page = 1;
 			load_list();
@@ -1400,6 +1462,18 @@ int main(void) {
 			if (bili_logged_in()) enter_fav_picker();
 			else s_hl_mode = -1;
 		}
+		if (act.toview) {
+			if (!bili_logged_in()) do_login();
+			if (bili_logged_in()) {
+				s_mode = MODE_TOVIEW;
+				s_page = 1;
+				load_list();
+			}
+			s_hl_mode = -1;
+		}
+		if (act.login) {
+			do_login();
+		}
 	}
 
 	/* 逐步落盘:万一还是卡在 "Closing software",trace.log 的最后一行
@@ -1411,6 +1485,7 @@ int main(void) {
 	ui_trace_sync("exit: ime_exit");
 	ime_exit();
 	ui_trace_sync("exit: ui_exit");
+	coin3d_release();
 	ui_exit();
 	return 0;
 }

@@ -1,4 +1,4 @@
-name: Build 3Danmu (Relay)
+name: Build BiliCTR (Relay)
 
 on:
   push:
@@ -57,8 +57,8 @@ jobs:
       - name: Upload 3dsx / cia & release archives
         uses: actions/upload-artifact@v4
         with:
-          name: 3danmu-relay-build
+          name: BiliCTR-relay-build
           path: |
-            3danmu.3dsx
-            3danmu.cia
-            3danmu-*.zip
+            BiliCTR.3dsx
+            BiliCTR.cia
+            BiliCTR-*.zip

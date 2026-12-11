@@ -52,6 +52,7 @@ const char *bili_username(void);
 
 /* 热门视频列表。page 从 1 开始。返回 0 成功,*count 输出条数 */
 int bili_popular(int page, BiliVideo *out, int max, int *count);
+int bili_toview(int page, BiliVideo *out, int max, int *count);
 
 /* 首页推荐(登录后个性化) */
 int bili_recommend(int page, BiliVideo *out, int max, int *count);

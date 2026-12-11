@@ -3190,6 +3190,22 @@ static int player_play_inner(const char *url, const char *title) {
 			}
 			bool want_dm_input = false;
 			if (kDown & KEY_X) p->sync_mode = !p->sync_mode;
+			if (!in_pages && !in_comments && !in_psettings && !in_countdown &&
+			    p->duration > 0.5 && !p->seek_req &&
+			    (kDown & (KEY_DLEFT | KEY_DRIGHT))) {
+				double cur = (seek_latch >= 0.0) ? seek_latch
+				           : (p->seek_offset_sec + (double)p->clock_ms / 1000.0);
+				double target = cur + ((kDown & KEY_DRIGHT) ? 10.0 : -10.0);
+				double max_seek = p->duration > 1.0 ? p->duration - 1.0 : 0.0;
+				if (target < 0.0) target = 0.0;
+				if (target > max_seek) target = max_seek;
+				p->seek_to = target;
+				__dmb();
+				p->seek_req = 1;
+				p->cur_pts = target;
+				seek_latch = target;
+				seek_latch_t0 = osGetTime();
+			}
 
 			/* 帧到点:上传纹理 */
 			if (p->mb_full && p->mb_gen != p->seek_gen) {
@@ -3697,33 +3713,44 @@ static int player_play_inner(const char *url, const char *title) {
 						ui_text(10, 4, UI_SHARP, UI_COL_TEXT, s_cur_title);
 					}
 				}
+				/* 顶栏:视频标题 + 连播状态 */
+				ui_draw_card(8, 4, 304, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.36f);
+				ui_text_clipped(14, 7, UI_SHARP, UI_COL_WHITE,
+				                (title && title[0]) ? title : "正在播放", 224);
+				ui_text(244, 7, UI_SHARP,
+				        s_pref_autonext ? UI_COL_ACCENT : UI_COL_DIM,
+				        s_pref_autonext ? "连播:开" : "连播:关");
+
 				char tbuf[80];
-				/* seek 已提交但 worker 还没更新时钟的几帧里,继续显示目标
-				 * 位置,否则进度条会先闪回旧位置再跳到新位置 */
 				double shown_pos = dragging ? drag_pos
 				                 : (p->seek_req ? p->seek_to
 				                 : (seek_latch >= 0.0 ? seek_latch : clock));
 				int cs = (int)shown_pos, ts = (int)p->duration;
-				snprintf(tbuf, sizeof(tbuf), "%02d:%02d / %02d:%02d",
-				         cs / 60, cs % 60, ts / 60, ts % 60);
-				ui_text(10, 26, UI_SHARP, UI_COL_DIM, tbuf);
-				ui_text(140, 26, UI_SHARP, UI_COL_DIM,
-				        p->use_mvd ? "硬件解码" : "软件解码");
-				/* 没声音的标记跟解码方式放同一行:这行本来就是"当前这条片子
-				 * 是怎么在放的"。用醒目色 —— 静音是用户第一眼就想知道原因的事 */
+				if (s_pg_n > 1)
+					snprintf(tbuf, sizeof(tbuf), "%02d:%02d/%02d:%02d  P%d/%d",
+					         cs / 60, cs % 60, ts / 60, ts % 60, s_pg_cur + 1, s_pg_n);
+				else
+					snprintf(tbuf, sizeof(tbuf), "%02d:%02d / %02d:%02d",
+					         cs / 60, cs % 60, ts / 60, ts % 60);
+				ui_text(14, 25, UI_SHARP, UI_COL_DIM, tbuf);
+				ui_text(160, 25, UI_SHARP,
+				        p->pause ? UI_COL_ACCENT : UI_COL_TEXT,
+				        p->pause ? "已暂停" : "播放中");
 				if (!p->audio_ok)
-					ui_text(228, 26, UI_SHARP, UI_COL_ACCENT, "无声音");
+					ui_text(228, 25, UI_SHARP, UI_COL_ACCENT, "无声音");
+				else
+					ui_text(228, 25, UI_SHARP, UI_COL_DIM,
+					        p->use_mvd ? "硬解" : "软解");
 
-				/* ---- 可拖动进度条 ---- */
+				/* ---- 4px 轨道 + 18x16 小电视滑块进度条 ---- */
 				#define BAR_X 14.0f
-				#define BAR_Y 178.0f
+				#define BAR_Y 184.0f
 				#define BAR_W 292.0f
-				#define BAR_H 10.0f
+				#define BAR_H 4.0f
 				if (p->duration > 0.5) {
-					/* 命中区放宽到上下各 14px,方便手指/触笔 */
 					bool in_bar = holding && tp.px >= BAR_X - 10 &&
 					              tp.px <= BAR_X + BAR_W + 10 &&
-					              tp.py >= BAR_Y - 14 && tp.py <= BAR_Y + BAR_H + 14;
+					              tp.py >= BAR_Y - 12 && tp.py <= BAR_Y + BAR_H + 12;
 					if (in_bar && !dragging && touched) dragging = true;
 					if (dragging && holding) {
 						float rel = (tp.px - BAR_X) / BAR_W;
@@ -3731,12 +3758,12 @@ static int player_play_inner(const char *url, const char *title) {
 						if (rel > 1) rel = 1;
 						drag_pos = rel * p->duration;
 					}
-					if (dragging && (kUp & KEY_TOUCH)) { /* 松手 → 提交跳转 */
+					if (dragging && (kUp & KEY_TOUCH)) {
 						dragging = false;
 						double max_seek = p->duration > 1.0 ? p->duration - 1.0 : 0.0;
 						if (drag_pos < 0.0) drag_pos = 0.0;
 						if (drag_pos > max_seek) drag_pos = max_seek;
-						if (!p->seek_req) {  /* 上次跳转还没处理完就忽略 */
+						if (!p->seek_req) {
 							p->seek_to = drag_pos;
 							__dmb();
 							p->seek_req = 1;
@@ -3751,13 +3778,13 @@ static int player_play_inner(const char *url, const char *title) {
 					float fill = (float)(shown / p->duration);
 					if (fill < 0) fill = 0;
 					if (fill > 1) fill = 1;
-					/* 轨道 + 已播部分 + 圆头把手 */
-					ui_rect(BAR_X, BAR_Y, BAR_W, BAR_H, C2D_Color32(0x3A,0x3A,0x48,0xFF));
+					ui_rect(BAR_X, BAR_Y, BAR_W, BAR_H, UI_COL_CARD);
 					ui_rect(BAR_X, BAR_Y, BAR_W * fill, BAR_H, UI_COL_ACCENT);
 					float hx = BAR_X + BAR_W * fill;
-					float hw = dragging ? 14.0f : 10.0f;
-					ui_rect(hx - hw / 2, BAR_Y - 5, hw, BAR_H + 10, UI_COL_WHITE);
-					if (dragging) { /* 拖动时显示目标时间 */
+					ui_draw_sprite(dragging ? UI_SPR_SEEK_ACT : UI_SPR_SEEK_NORM,
+					               hx - 9.0f, BAR_Y + BAR_H * 0.5f - 8.0f,
+					               0.6f, 0, 1.0f, 1.0f);
+					if (dragging) {
 						char db[24];
 						int ds = (int)drag_pos;
 						snprintf(db, sizeof(db), "%02d:%02d", ds / 60, ds % 60);
@@ -3765,50 +3792,44 @@ static int player_play_inner(const char *url, const char *title) {
 						float bx = hx - tw / 2;
 						if (bx < 4) bx = 4;
 						if (bx + tw > 316) bx = 316 - tw;
-						ui_rect_z(bx - 4, BAR_Y - 36, 0.6f, tw + 8, 26,
-						        C2D_Color32(0, 0, 0, 0xC0));
-						ui_text_z(bx, BAR_Y - 33, 0.7f, UI_SHARP, UI_COL_WHITE, db);
+						ui_rect_z(bx - 4, BAR_Y - 34, 0.65f, tw + 8, 24,
+						          C2D_Color32(0, 0, 0, 0xC8));
+						ui_text_z(bx, BAR_Y - 31, 0.72f, UI_SHARP, UI_COL_WHITE, db);
 					}
 				}
-				/* 多 P 视频:这个位置放「选集」而不是「返回」。
-				 * 返回本来就有 B 键(下面那行提示里写着),而选集在播放中
-				 * 是没有别的入口的 —— 把唯一没有替代品的功能放在按钮上。
-				 * 单 P 视频照旧显示「返回」:这时选集按钮点了也没意义。 */
+
+				/* 暗色圆角卡片按钮区 */
+				ui_draw_card(10, 50, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
 				if (s_pg_n > 1) {
-					if (ui_button(10, 50, 96, 40, "选集", UI_COL_SEL,
+					if (ui_button(10, 50, 96, 40, "选集", 0,
 					              btn_touch, tp.px, tp.py)) {
 						in_pages = true;
-						/* 选集页有自己的滚动状态,但设置页的列表控件是全局的
-						 * —— 先归零,免得两边互相污染 */
 						ui_list_reset();
-						/* 打开时把当前这一 P 大致居中,免得还要自己滑去找 */
 						pg_scroll = (float)s_pg_cur * 34.0f - 68.0f;
 						if (pg_scroll < 0) pg_scroll = 0;
 						pg_drag = pg_bardrag = false;
 						pg_moved = 0.0f;
-						/* 【不暂停】和评论区一致:上屏照常播,下屏翻列表。
-						 * 双屏机器上「上面放着、下面操作」本来就是最自然的
-						 * 用法,为翻个列表把视频停掉反而多此一举。 */
 					}
-				} else if (ui_button(10, 50, 96, 40, "返回", UI_COL_SEL,
+				} else if (ui_button(10, 50, 96, 40, "返回", 0,
 				                     btn_touch, tp.px, tp.py)) {
 					p->quit = 1; ret = 0;
 				}
+				ui_draw_card(112, 50, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
 				if (ui_button(112, 50, 96, 40, p->pause ? "播放" : "暂停",
-				              UI_COL_SEL, btn_touch, tp.px, tp.py)) do_pause = true;
-				if (ui_button(214, 50, 96, 40, "设置", UI_COL_SEL,
+				              0, btn_touch, tp.px, tp.py)) do_pause = true;
+				ui_draw_card(214, 50, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
+				if (ui_button(214, 50, 96, 40, "设置", 0,
 				              btn_touch, tp.px, tp.py)) {
 					in_psettings = true;
-					ui_list_reset();   /* 滚动和高亮归零,别带着上次的状态进来 */
+					ui_list_reset();
 				}
-				/* 这一行只放得下一条。没声音优先:3D 那条是"可以更好",
-				 * 静音是"东西没按预期工作",后者更需要解释 */
 				if (in_countdown) {
 					u64 elapsed = osGetTime() - cd_t0;
 					int rem = (elapsed >= 5000) ? 0 : (int)((5000 - elapsed + 999) / 1000);
 					char cdbuf[200];
 					snprintf(cdbuf, sizeof(cdbuf), "%d秒后连播: %s", rem, cd_title);
-					ui_rect(10, 142, 300, 32, C2D_Color32(0x1E, 0x2A, 0x44, 0xF0));
+					ui_draw_card(10, 142, 300, 32, C2D_Color32(0x1E, 0x2A, 0x44, 0xF0),
+					             UI_COL_ACCENT, 0, 0.42f);
 					ui_text_clipped(16, 144, UI_SHARP, UI_COL_WHITE, cdbuf, 288);
 					ui_text(16, 159, 0.42f, UI_COL_ACCENT, "A 立即播放   B 取消连播");
 				} else if (!p->audio_ok && p->audio_err[0])
@@ -3816,31 +3837,26 @@ static int player_play_inner(const char *url, const char *title) {
 				else if (s_pref_3d != 0 && s_cur_qn < 32)
 					ui_text(10, 146, UI_SHARP, UI_COL_ACCENT,
 					        "3D 建议切 480P 更清晰");
+
+				ui_draw_card(10, 100, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
 				if (ui_button(10, 100, 96, 40,
 				              s_pref_danmaku ? "弹幕:开" : "弹幕:关",
-				              UI_COL_SEL, btn_touch, tp.px, tp.py)) {
+				              0, btn_touch, tp.px, tp.py)) {
 					s_pref_danmaku = !s_pref_danmaku;
-					/* 【播放中改的也要存】原来只有设置页那个开关落盘,
-					 * 这里改完下个视频就被主程序的值覆盖回去 ——
-					 * 用户的感受是「关了又自己开回来」。
-					 * 同一个设置有两个入口时,两个都得落盘,
-					 * 否则「哪次算数」取决于用户从哪儿点的。 */
 					settings_set("danmaku", s_pref_danmaku);
 				}
+				ui_draw_card(112, 100, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
 				if (ui_button(112, 100, 96, 40, "发弹幕",
-				              UI_COL_SEL, btn_touch, tp.px, tp.py))
+				              0, btn_touch, tp.px, tp.py))
 					want_dm_input = true;
-				/* 右下角:评论区。视频不暂停 —— 双屏机器上「上屏看片、
-				 * 下屏看评论」本来就是最自然的用法 */
+				ui_draw_card(214, 100, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
 				if (ui_button(214, 100, 96, 40, "评论",
-				              UI_COL_SEL, btn_touch, tp.px, tp.py)) {
+				              0, btn_touch, tp.px, tp.py)) {
 					in_comments = true;
 					if (s_meta_aid && comment_count() == 0 && !comment_loading())
 						comment_load_async(s_meta_aid, 1);
 				}
-				/* 3D 的说明挪到「设置」子页去了:主覆盖层这行是常用键位,
-				 * 塞进只在开 3D 时才有意义的话会挤掉真正常用的信息。 */
-				ui_text(10, 204, UI_SHARP, UI_COL_DIM, "A 暂停  B 返回");
+				ui_text(10, 208, UI_SHARP, UI_COL_DIM, "A 暂停  B 返回  左右键 ±10s  X 同步");
 			}
 			ui_end();
 

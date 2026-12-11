@@ -654,6 +654,26 @@ int bili_popular(int page, BiliVideo *out, int max, int *count) {
 	return 0;
 }
 
+
+int bili_toview(int page, BiliVideo *out, int max, int *count) {
+	*count = 0;
+	char *body = NULL;
+	Json *j = api_get(RELAY_BASE "/api/x/v2/history/toview", &body);
+	if (!j) return -1;
+
+	int arr = json_find(j, -1, "data.list");
+	int n = json_arr_len(j, arr);
+	int start = (page > 1) ? (page - 1) * max : 0;
+	for (int i = start; i < n && *count < max; i++) {
+		int el = json_arr_at(j, arr, i);
+		parse_video_item(j, el, &out[*count], false);
+		if (out[*count].bvid[0]) (*count)++;
+	}
+	json_free(j);
+	free(body);
+	return 0;
+}
+
 /* App 端签名:参数按 key 排序 urlencode 拼接 + appsec 求 md5 作为 sign */
 #define APP_KEY "1d8b6e7d45233436"
 #define APP_SEC "560c52ccd288fed045859ed18bffd973"

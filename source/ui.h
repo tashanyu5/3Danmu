@@ -11,6 +11,9 @@
 #define UI_COL_DIM    C2D_Color32(0x99, 0x99, 0xA5, 0xFF)
 #define UI_COL_ACCENT C2D_Color32(0xFB, 0x72, 0x99, 0xFF) /* B站粉 */
 #define UI_COL_SEL    C2D_Color32(0x2A, 0x2A, 0x3A, 0xFF)
+#define UI_COL_CARD   C2D_Color32(0x25, 0x26, 0x32, 0xFF)
+#define UI_COL_BORDER C2D_Color32(0x34, 0x36, 0x46, 0xFF)
+#define UI_COL_ACCENT_D C2D_Color32(0xC4, 0x3E, 0x66, 0xFF)
 #define UI_COL_WHITE  C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF)
 #define UI_COL_BLACK  C2D_Color32(0x00, 0x00, 0x00, 0xFF)
 
@@ -157,5 +160,28 @@ void ui_rect(float x, float y, float w, float h, uint32_t color);
 
 /* 绘制 qrcodegen 输出的二维码(含白色安静区) */
 void ui_qr(const uint8_t *qrcode, float cx, float cy, int module_px);
+
+enum UiSpriteId {
+	UI_SPR_CORNER = 0,
+	UI_SPR_MINI_TV,
+	UI_SPR_COMPASS,
+	UI_SPR_FLAME,
+	UI_SPR_CLOCK,
+	UI_SPR_STAR,
+	UI_SPR_GEAR,
+	UI_SPR_BOOKMARK,
+	UI_SPR_KEY_A,
+	UI_SPR_KEY_Y,
+	UI_SPR_KEY_X,
+	UI_SPR_KEY_L,
+	UI_SPR_KEY_R,
+	UI_SPR_KEY_DPAD,
+	UI_SPR_SEEK_NORM,
+	UI_SPR_SEEK_ACT,
+	UI_SPR_COUNT
+};
+
+void ui_draw_sprite(int spr_id, float x, float y, float z, uint32_t tint, float sx, float sy);
+void ui_draw_card(float x, float y, float w, float h, uint32_t bg, uint32_t border, uint32_t bottom_edge, float z);
 
 #endif

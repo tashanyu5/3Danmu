@@ -1,0 +1,74 @@
+; PICA200 vertex shader for BiliCTR 3D silver coin (dual-material metallic shading)
+
+.fvec projection[4]
+.fvec modelView[4]
+.fvec matAmbient
+.fvec matDiffuse
+.fvec matSpec
+
+.constf c0(0.0, 1.0, 0.5, 0.25)
+.constf lightDir(0.4588, 0.6627, 0.5906, 0.0)
+.constf halfVec(0.2640, 0.3813, 0.8860, 0.0)
+.constf rimDir(-0.6000, -0.3000, 0.7416, 0.0)
+
+.out outpos position
+.out outcol color
+
+.alias inpos v0
+.alias innrm v1
+
+.proc main
+	; Transform position to view space (r0)
+	mov r1, inpos
+	mov r1.w, c0.y
+	dp4 r0.x, modelView[0], r1
+	dp4 r0.y, modelView[1], r1
+	dp4 r0.z, modelView[2], r1
+	dp4 r0.w, modelView[3], r1
+
+	; Transform view-space position to clip space
+	dp4 outpos.x, projection[0], r0
+	dp4 outpos.y, projection[1], r0
+	dp4 outpos.z, projection[2], r0
+	dp4 outpos.w, projection[3], r0
+
+	; Transform normal to view space (w = 0)
+	mov r2, innrm
+	mov r2.w, c0.x
+	dp4 r3.x, modelView[0], r2
+	dp4 r3.y, modelView[1], r2
+	dp4 r3.z, modelView[2], r2
+	mov r3.w, c0.x
+
+	; Normalize r3
+	dp3 r4.x, r3, r3
+	rsq r4.x, r4.x
+	mul r3, r3, r4.x
+
+	; Key diffuse: max(dot(N, lightDir), 0)
+	dp3 r4.x, r3, lightDir
+	max r4.x, r4.x, c0.x
+
+	; Rim/fill diffuse: max(dot(N, rimDir), 0) * 0.25
+	dp3 r4.y, r3, rimDir
+	max r4.y, r4.y, c0.x
+	mul r4.y, r4.y, c0.w
+	add r4.x, r4.x, r4.y
+
+	; Specular: max(dot(N, halfVec), 0)^16
+	dp3 r4.z, r3, halfVec
+	max r4.z, r4.z, c0.x
+	mul r4.z, r4.z, r4.z ; ^2
+	mul r4.z, r4.z, r4.z ; ^4
+	mul r4.z, r4.z, r4.z ; ^8
+	mul r4.z, r4.z, r4.z ; ^16
+
+	; Accumulate color = matAmbient + matDiffuse * diff + matSpec * spec
+	mov r5, matAmbient
+	mad r5, matDiffuse, r4.x, r5
+	mad r5, matSpec, r4.z, r5
+	min r5, r5, c0.y
+	mov r5.w, c0.y
+	mov outcol, r5
+	end
+.end

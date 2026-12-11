@@ -18,11 +18,11 @@ export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 export DEVKITARM=${DEVKITARM:-$DEVKITPRO/devkitARM}
 [ -d "$DEVKITARM" ] || { echo "找不到 devkitARM:$DEVKITARM"; exit 1; }
 
-TARGET=3danmu
+TARGET=BiliCTR
 VER=$(sed -n 's/.*APP_VERSION "\(.*\)".*/\1/p' source/main.c | head -1)
 DATE=$(date +%Y%m%d)
 [ -n "$VER" ] || { echo "从 source/main.c 读不到 APP_VERSION"; exit 1; }
-echo "==> 3Danmu v$VER  ($DATE)"
+echo "==> BiliCTR v$VER  ($DATE)"
 
 # ---------- 发布前检查 ----------
 # 这几样漏了不会报错,只会让发布包悄悄地不合规或者跑不起来。
@@ -63,7 +63,7 @@ cp -R licenses "$OUT/"
 # 但许可义务照样成立,所以上面那个 licenses/ 不能省。
 
 cat > "$OUT/安装说明.txt" <<'TXT'
-3Danmu —— 非官方视频客户端(Nintendo 3DS 自制程序)
+BiliCTR —— 老 3DS 云端中转 B 站客户端(Nintendo 3DS 自制程序)
 
 【两种装法,任选其一】
   .3dsx  放到 SD 卡的 /3ds/ 目录,从 Homebrew Launcher 启动

@@ -3,6 +3,7 @@
 #include <string.h>
 #include <math.h>
 #include "ui.h"
+#include "ui_atlas_data.h"
 #include "vendor/qrcodegen.h"
 #include "thread_util.h"
 #undef printf      /* ui.c 内部要用真 printf 写控制台,不能再绕回 ui_printf
@@ -72,6 +73,45 @@ static float s_font_lh = 0.0f;  /* 开机实测的字体行高(反算 TARGET 用
 static uint32_t s_font_gen = 0;
 /* 绘制用字形缓冲:每帧 ui_begin 清一次,本帧所有要画的字都从这里分配 */
 static C2D_TextBuf s_textbuf;
+
+static C3D_Tex s_atlas_tex;
+static bool s_atlas_ok = false;
+static Tex3DS_SubTexture s_atlas_subs[UI_SPR_COUNT];
+
+static void atlas_sub_init(int id, int x, int y, int w, int h) {
+	s_atlas_subs[id].width  = (u16)w;
+	s_atlas_subs[id].height = (u16)h;
+	s_atlas_subs[id].left   = (float)x / (float)UI_ATLAS_W;
+	s_atlas_subs[id].right  = (float)(x + w) / (float)UI_ATLAS_W;
+	s_atlas_subs[id].top    = 1.0f - (float)y / (float)UI_ATLAS_H;
+	s_atlas_subs[id].bottom = 1.0f - (float)(y + h) / (float)UI_ATLAS_H;
+}
+
+static void atlas_init(void) {
+	if (s_atlas_ok) return;
+	if (!C3D_TexInit(&s_atlas_tex, UI_ATLAS_W, UI_ATLAS_H, GPU_RGBA4444))
+		return;
+	C3D_TexUpload(&s_atlas_tex, s_ui_atlas_rgba4444);
+	C3D_TexSetFilter(&s_atlas_tex, GPU_NEAREST, GPU_NEAREST);
+	atlas_sub_init(UI_SPR_CORNER,    0,  0,  8,  8);
+	atlas_sub_init(UI_SPR_MINI_TV,  16,  0, 16, 16);
+	atlas_sub_init(UI_SPR_COMPASS,  32,  0, 16, 16);
+	atlas_sub_init(UI_SPR_FLAME,    48,  0, 16, 16);
+	atlas_sub_init(UI_SPR_CLOCK,    64,  0, 16, 16);
+	atlas_sub_init(UI_SPR_STAR,     80,  0, 16, 16);
+	atlas_sub_init(UI_SPR_GEAR,     96,  0, 16, 16);
+	atlas_sub_init(UI_SPR_BOOKMARK,112,  0, 16, 16);
+	atlas_sub_init(UI_SPR_KEY_A,     0, 16, 14, 14);
+	atlas_sub_init(UI_SPR_KEY_Y,    16, 16, 14, 14);
+	atlas_sub_init(UI_SPR_KEY_X,    32, 16, 14, 14);
+	atlas_sub_init(UI_SPR_KEY_L,    48, 16, 14, 14);
+	atlas_sub_init(UI_SPR_KEY_R,    64, 16, 14, 14);
+	atlas_sub_init(UI_SPR_KEY_DPAD, 80, 16, 14, 14);
+	atlas_sub_init(UI_SPR_SEEK_NORM, 0, 32, 18, 16);
+	atlas_sub_init(UI_SPR_SEEK_ACT, 18, 32, 18, 16);
+	s_atlas_ok = true;
+}
+
 /* 量宽专用缓冲:测量也要 TextFontParse,也要占字形槽,但测完就没用了。
  * 以前和绘制共用一个缓冲 → 测量把槽吃光 → 后面真要画的字 parse 失败。
  * 这是"弹幕一多画面就变形"的根源(详见 ui_text_z 里的说明)。
@@ -239,6 +279,7 @@ void ui_init(void) {
 	 * 从 8192 降到 6144 省下约 80KB */
 	s_textbuf = C2D_TextBufNew(6144);
 	s_measbuf = C2D_TextBufNew(512);
+	atlas_init();
 
 	/* 字体优先级:romfs 自带 bcfnt > 中文系统字体 > 台版 > 默认(日版,覆盖大部分常用汉字) */
 	{
@@ -322,6 +363,7 @@ void ui_exit(void) {
 		s_tq_quit = 1;
 		thread_reap(&s_tq_thread, 3000000000LL, "trace writer");
 	}
+	if (s_atlas_ok) { C3D_TexDelete(&s_atlas_tex); s_atlas_ok = false; }
 	if (s_font) C2D_FontFree(s_font);
 	C2D_TextBufDelete(s_measbuf);
 	C2D_TextBufDelete(s_textbuf);
@@ -897,4 +939,35 @@ void ui_help_draw(const char *title, const char *body, const char *footer1,
 	if (footer2) { ui_text_z(PAD, ly, ZTXT, UI_SHARP, UI_COL_DIM, footer2);
 	               ly -= th + 4.0f; }
 	if (footer1) ui_text_z(PAD, ly, ZTXT, UI_SHARP, UI_COL_ACCENT, footer1);
+}
+
+void ui_draw_sprite(int spr_id, float x, float y, float z, uint32_t tint, float sx, float sy) {
+	if (!s_atlas_ok || spr_id < 0 || spr_id >= UI_SPR_COUNT) return;
+	C2D_Image img = { &s_atlas_tex, &s_atlas_subs[spr_id] };
+	if (tint != 0) {
+		C2D_ImageTint it;
+		C2D_PlainImageTint(&it, tint, 1.0f);
+		C2D_DrawImageAt(img, floorf(x + 0.5f), floorf(y + 0.5f), z, &it, sx, sy);
+	} else {
+		C2D_DrawImageAt(img, floorf(x + 0.5f), floorf(y + 0.5f), z, NULL, sx, sy);
+	}
+}
+
+void ui_draw_card(float x, float y, float w, float h, uint32_t bg, uint32_t border, uint32_t bottom_edge, float z) {
+	C2D_DrawRectSolid(x, y, z, w, h, bg);
+	if (border != 0) {
+		C2D_DrawRectSolid(x, y, z + 0.01f, w, 1.0f, border);
+		C2D_DrawRectSolid(x, y + h - 1.0f, z + 0.01f, w, 1.0f, border);
+		C2D_DrawRectSolid(x, y, z + 0.01f, 1.0f, h, border);
+		C2D_DrawRectSolid(x + w - 1.0f, y, z + 0.01f, 1.0f, h, border);
+	}
+	if (bottom_edge != 0) {
+		C2D_DrawRectSolid(x, y + h - 2.0f, z + 0.02f, w, 2.0f, bottom_edge);
+	}
+	if (s_atlas_ok) {
+		ui_draw_sprite(UI_SPR_CORNER, x,     y,     z + 0.03f, UI_COL_BG,  1.0f,  1.0f);
+		ui_draw_sprite(UI_SPR_CORNER, x + w, y,     z + 0.03f, UI_COL_BG, -1.0f,  1.0f);
+		ui_draw_sprite(UI_SPR_CORNER, x,     y + h, z + 0.03f, UI_COL_BG,  1.0f, -1.0f);
+		ui_draw_sprite(UI_SPR_CORNER, x + w, y + h, z + 0.03f, UI_COL_BG, -1.0f, -1.0f);
+	}
 }
