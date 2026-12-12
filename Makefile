@@ -141,7 +141,7 @@ cia: all
 		echo "缺 bannertool(只用来生成横幅)。装法见 README「从源码编译」第 6 节。"; \
 		echo "只想要 .3dsx 的话不用管这个,make already done。"; exit 1; }
 	@command -v makerom >/dev/null || { echo "缺 makerom,见 README"; exit 1; }
-	@bannertool makebanner -i cia/banner.png -a cia/audio.wav -o $(BUILD)/banner.bnr > /dev/null
+	@bannertool makebanner -ci cia/banner.cgfx -a cia/audio.wav -o $(BUILD)/banner.bnr > /dev/null
 	@makerom -f cia -o $(TARGET).cia -elf $(TARGET).elf \
 		-rsf cia/BiliCTR.rsf \
 		-DAPP_ROMFS=$(CURDIR)/$(ROMFS) \
