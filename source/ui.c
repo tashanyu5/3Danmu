@@ -864,30 +864,39 @@ int ui_list_draw(const char *title, const UiRow *rows, int n,
 		bool inrow = s_ls_lx >= LX && s_ls_lx < LX + LW &&
 		             s_ls_ly >= y && s_ls_ly < y + h &&
 		             s_ls_ly >= LY && s_ls_ly < LY + LH;
+		bool dis = rows[i].disabled;
 		/* 按下就更新高亮:上屏的说明要立刻跟上,不能等松手 */
 		if (touched && inrow) s_ls_focus = i;
-		if (released && inrow && s_ls_moved < 8.0f) picked = i;
-		ui_theme_draw_card(LX + 1.0f, y + 1.0f, LW - 2.0f, h - 2.0f, 0.38f, (i == s_ls_focus));
-		/* 按住反馈:和 ui_button 同款白边,但按住期间一直显示 ——
-		 * 这一页要拖要滑,一帧的反馈根本看不见 */
-		if (holding && inrow && s_ls_moved < 8.0f && !s_ls_bar) {
-			ui_rect(LX, y, LW, 2, UI_COL_WHITE);
-			ui_rect(LX, y + h - 2, LW, 2, UI_COL_WHITE);
-			ui_rect(LX, y, 2, h, UI_COL_WHITE);
-			ui_rect(LX + LW - 2, y, 2, h, UI_COL_WHITE);
+		if (!dis && released && inrow && s_ls_moved < 8.0f) picked = i;
+		if (dis) {
+			ui_draw_card(LX + 1.0f, y + 1.0f, LW - 2.0f, h - 2.0f,
+			             C2D_Color32(0x1C, 0x1D, 0x26, 0xFF),
+			             C2D_Color32(0x40, 0x44, 0x54, 0xFF), 0, 0.38f);
+		} else {
+			ui_theme_draw_card(LX + 1.0f, y + 1.0f, LW - 2.0f, h - 2.0f, 0.38f, (i == s_ls_focus));
+			/* 按住反馈:和 ui_button 同款白边,但按住期间一直显示 ——
+			 * 这一页要拖要滑,一帧的反馈根本看不见 */
+			if (holding && inrow && s_ls_moved < 8.0f && !s_ls_bar) {
+				ui_rect(LX, y, LW, 2, UI_COL_WHITE);
+				ui_rect(LX, y + h - 2, LW, 2, UI_COL_WHITE);
+				ui_rect(LX, y, 2, h, UI_COL_WHITE);
+				ui_rect(LX + LW - 2, y, 2, h, UI_COL_WHITE);
+			}
 		}
 		float ty2 = y + (h - th) / 2.0f;
 		float maxw = LW - 20.0f;
+		u32 col_dis = C2D_Color32(0x60, 0x64, 0x74, 0xFF);
 		/* 动作项(value 为 NULL)右侧什么都不画。
 		 * 原来画一个 "›" —— 字体是子集化过的,那个字形不在里面,
 		 * 渲染出来是个问号。**子集字体里只能用确定收录了的字符**。 */
 		if (rows[i].value) {
 			float vw = ui_text_width(rows[i].value, UI_SHARP);
-			ui_text(LX + LW - 10 - vw, ty2, UI_SHARP, UI_COL_ACCENT,
+			ui_text(LX + LW - 10 - vw, ty2, UI_SHARP,
+			        dis ? col_dis : UI_COL_ACCENT,
 			        rows[i].value);
 			maxw -= (vw + 10.0f);
 		}
-		ui_text_clipped(LX + 10, ty2, UI_SHARP, UI_COL_TEXT,
+		ui_text_clipped(LX + 10, ty2, UI_SHARP, dis ? col_dis : UI_COL_TEXT,
 		                rows[i].name, maxw > 40.0f ? maxw : 40.0f);
 	}
 	ui_unclip();

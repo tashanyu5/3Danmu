@@ -126,8 +126,9 @@ float ui_text_height(float scale);
  * 字宽逐字量,而说明文字是写死的,写的时候折一次比每帧算一次划算。 */
 typedef struct {
 	const char *name;    /* 左侧项名 */
-	const char *value;   /* 右侧当前值;NULL = 动作项(画一个 ›) */
+	const char *value;   /* 右侧当前值;NULL = 动作项 */
 	const char *help;    /* 上屏说明,可为 NULL */
+	bool        disabled;/* true = 只读禁用灰显,点击不触发 */
 } UiRow;
 
 void ui_list_reset(void);      /* 进入页面时调一次:清滚动和高亮 */
