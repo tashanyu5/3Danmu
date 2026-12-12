@@ -139,7 +139,7 @@ void coin3d_draw(void) {
 
 	C2D_Flush();
 
-	C3D_BindProgram(&s_program);
+	C3D_BindProgram(&s_prog);
 
 	C3D_AttrInfo *attrInfo = C3D_GetAttrInfo();
 	AttrInfo_Init(attrInfo);
