@@ -6,7 +6,8 @@
 #include "settings.h"
 
 #define SETTINGS_PATH "sdmc:/3ds/3danmu/settings.txt"
-#define CONFIG_PATH   "sdmc:/3ds/BiliCTR/config.cfg"
+#define CONFIG_PATH   "sdmc:/3ds/BiliCTR/config.ini"
+#define CONFIG_LEGACY "sdmc:/3ds/BiliCTR/config.cfg"
 #define MAX_ENTRIES 32
 #define KEY_MAX     24
 #define MAX_STR_ENTRIES 16
@@ -53,12 +54,15 @@ static void load_int_file(void) {
 
 static void load_cfg_file(void) {
 	FILE *f = fopen(CONFIG_PATH, "r");
+	if (!f) f = fopen(CONFIG_LEGACY, "r");
 	if (!f) return;
 	char line[320];
 	while (fgets(line, sizeof(line), f)) {
 		size_t len = strlen(line);
-		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' ||
+		                   line[len - 1] == ' ' || line[len - 1] == '\t'))
 			line[--len] = 0;
+		if (line[0] == 0 || line[0] == '#' || line[0] == ';') continue;
 		char *eq = strchr(line, '=');
 		if (!eq || eq == line) continue;
 		*eq = 0;
@@ -79,6 +83,17 @@ void settings_init(void) {
 	s_loaded = 1;
 	load_int_file();
 	load_cfg_file();
+	int anf = find_str("auto_next_fav");
+	if (anf >= 0) {
+		int v = atoi(s_str[anf].val) != 0 ? 1 : 0;
+		int ei = find("auto_next_fav");
+		if (ei >= 0) s_ent[ei].val = v;
+		else if (s_n < MAX_ENTRIES) {
+			snprintf(s_ent[s_n].key, KEY_MAX, "auto_next_fav");
+			s_ent[s_n].val = v;
+			s_n++;
+		}
+	}
 	printf("settings: %d int, %d str loaded\n", s_n, s_sn);
 }
 
@@ -110,6 +125,8 @@ void settings_set(const char *key, int val) {
 		s_n++;
 	}
 	save();
+	if (!strcmp(key, "auto_next_fav"))
+		settings_set_str("auto_next_fav", val ? "1" : "0");
 }
 
 void settings_get_str(const char *key, char *out, size_t outlen) {

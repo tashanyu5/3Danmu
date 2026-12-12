@@ -5,6 +5,7 @@
 #include <zlib.h>
 #include "bili.h"
 #include "net.h"
+#include "relay_config.h"
 
 static const char *relay_url(char *buf, size_t n, const char *path) {
 	snprintf(buf, n, "%s%s", net_relay_url(), path);

@@ -865,8 +865,7 @@ int ui_list_draw(const char *title, const UiRow *rows, int n,
 		/* 按下就更新高亮:上屏的说明要立刻跟上,不能等松手 */
 		if (touched && inrow) s_ls_focus = i;
 		if (released && inrow && s_ls_moved < 8.0f) picked = i;
-		ui_rect(LX, y, LW, h, (i == s_ls_focus) ? UI_COL_SEL
-		                                        : C2D_Color32(0x22,0x22,0x2C,0xFF));
+		ui_theme_draw_card(LX + 1.0f, y + 1.0f, LW - 2.0f, h - 2.0f, 0.38f, (i == s_ls_focus));
 		/* 按住反馈:和 ui_button 同款白边,但按住期间一直显示 ——
 		 * 这一页要拖要滑,一帧的反馈根本看不见 */
 		if (holding && inrow && s_ls_moved < 8.0f && !s_ls_bar) {
@@ -954,20 +953,12 @@ void ui_draw_sprite(int spr_id, float x, float y, float z, uint32_t tint, float 
 }
 
 void ui_draw_card(float x, float y, float w, float h, uint32_t bg, uint32_t border, uint32_t bottom_edge, float z) {
-	C2D_DrawRectSolid(x, y, z, w, h, bg);
+	float r = UI_CARD_RADIUS;
 	if (border != 0) {
-		C2D_DrawRectSolid(x, y, z + 0.01f, w, 1.0f, border);
-		C2D_DrawRectSolid(x, y + h - 1.0f, z + 0.01f, w, 1.0f, border);
-		C2D_DrawRectSolid(x, y, z + 0.01f, 1.0f, h, border);
-		C2D_DrawRectSolid(x + w - 1.0f, y, z + 0.01f, 1.0f, h, border);
+		ui_draw_round_rect(x - 1.0f, y - 1.0f, w + 2.0f, h + 2.0f, r + 1.0f, z, border);
 	}
+	ui_draw_round_rect(x, y, w, h, r, z + 0.01f, bg);
 	if (bottom_edge != 0) {
-		C2D_DrawRectSolid(x, y + h - 2.0f, z + 0.02f, w, 2.0f, bottom_edge);
-	}
-	if (s_atlas_ok) {
-		ui_draw_sprite(UI_SPR_CORNER, x,     y,     z + 0.03f, UI_COL_BG,  1.0f,  1.0f);
-		ui_draw_sprite(UI_SPR_CORNER, x + w, y,     z + 0.03f, UI_COL_BG, -1.0f,  1.0f);
-		ui_draw_sprite(UI_SPR_CORNER, x,     y + h, z + 0.03f, UI_COL_BG,  1.0f, -1.0f);
-		ui_draw_sprite(UI_SPR_CORNER, x + w, y + h, z + 0.03f, UI_COL_BG, -1.0f, -1.0f);
+		C2D_DrawRectSolid(x + r, y + h - 2.0f, z + 0.02f, w - 2.0f * r, 2.0f, bottom_edge);
 	}
 }

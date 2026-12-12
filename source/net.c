@@ -224,11 +224,15 @@ int net_discover_relay(char *out_url, size_t out_len) {
 	struct sockaddr_in dst;
 	memset(&dst, 0, sizeof(dst));
 	dst.sin_family = AF_INET;
-	dst.sin_port = htons(18081);
 	dst.sin_addr.s_addr = inet_addr("255.255.255.255");
 
-	const char *probe = "BILICTR_DISCOVER";
-	sendto(fd, probe, strlen(probe), 0, (struct sockaddr *)&dst, sizeof(dst));
+	dst.sin_port = htons(18081);
+	const char *probe1 = "BILICTR_DISCOVER";
+	sendto(fd, probe1, strlen(probe1), 0, (struct sockaddr *)&dst, sizeof(dst));
+
+	dst.sin_port = htons(18080);
+	const char *probe2 = "BILICTR_DISCOVER_V1";
+	sendto(fd, probe2, strlen(probe2), 0, (struct sockaddr *)&dst, sizeof(dst));
 
 	int found = -1;
 	u64 t0 = osGetTime();
@@ -243,10 +247,12 @@ int net_discover_relay(char *out_url, size_t out_len) {
 			buf[n] = 0;
 			if (strncmp(buf, "BILICTR_SERVER|", 15) == 0) {
 				normalize_relay_url(buf + 15, out_url, out_len);
-				if (out_url[0]) {
-					found = 0;
-					break;
-				}
+			} else if (strncmp(buf, "BILICTR_RELAY:", 14) == 0) {
+				normalize_relay_url(buf + 14, out_url, out_len);
+			}
+			if (out_url[0]) {
+				found = 0;
+				break;
 			}
 		}
 		svcSleepThread(20 * 1000 * 1000LL);

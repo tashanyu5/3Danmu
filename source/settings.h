@@ -1,6 +1,6 @@
 /* settings: 用户设置的 SD 卡持久化
  *   - 整数设置保存在 sdmc:/3ds/3danmu/settings.txt
- *   - BiliCTR 字符串配置(如 relay_url)保存在 sdmc:/3ds/BiliCTR/config.cfg
+ *   - BiliCTR 字符串配置(如 relay_url)保存在 sdmc:/3ds/BiliCTR/config.ini
  */
 #ifndef APP_3DANMU_SETTINGS_H
 #define APP_3DANMU_SETTINGS_H

@@ -6,16 +6,16 @@
 #include <citro2d.h>
 #include <stdint.h>
 
-#define UI_COL_BG     C2D_Color32(0x18, 0x18, 0x20, 0xFF)
-#define UI_COL_TEXT   C2D_Color32(0xEE, 0xEE, 0xEE, 0xFF)
-#define UI_COL_DIM    C2D_Color32(0x99, 0x99, 0xA5, 0xFF)
-#define UI_COL_ACCENT C2D_Color32(0xFB, 0x72, 0x99, 0xFF) /* B站粉 */
-#define UI_COL_SEL    C2D_Color32(0x2A, 0x2A, 0x3A, 0xFF)
-#define UI_COL_CARD   C2D_Color32(0x25, 0x26, 0x32, 0xFF)
-#define UI_COL_BORDER C2D_Color32(0x34, 0x36, 0x46, 0xFF)
+#include "ui_theme.h"
+
+#define UI_COL_TEXT     UI_COL_TEXT_MAIN
+#define UI_COL_DIM      UI_COL_TEXT_SUB
+#define UI_COL_ACCENT   UI_COL_PINK
+#define UI_COL_SEL      UI_COL_CARD_ACTIVE
+#define UI_COL_BORDER   UI_COL_CARD_BORDER
 #define UI_COL_ACCENT_D C2D_Color32(0xC4, 0x3E, 0x66, 0xFF)
-#define UI_COL_WHITE  C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF)
-#define UI_COL_BLACK  C2D_Color32(0x00, 0x00, 0x00, 0xFF)
+#define UI_COL_WHITE    C2D_Color32(0xFF, 0xFF, 0xFF, 0xFF)
+#define UI_COL_BLACK    C2D_Color32(0x00, 0x00, 0x00, 0xFF)
 
 void ui_init(void);   /* gfx/C3D/C2D/字体,下屏 console */
 void ui_exit(void);

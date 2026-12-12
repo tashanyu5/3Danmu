@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* 动态中转服务器地址(持久化于 sdmc:/3ds/BiliCTR/config.cfg，默认为空) */
+/* 动态中转服务器地址(持久化于 sdmc:/3ds/BiliCTR/config.ini，默认为空) */
 void        net_load_relay_url(void);
 const char *net_relay_url(void);
 bool        net_has_relay(void);

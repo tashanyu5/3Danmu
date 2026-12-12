@@ -1,4 +1,4 @@
-; PICA200 vertex shader for BiliCTR 3D silver coin (dual-material metallic shading)
+; PICA200 vertex shader for BiliCTR 3D silver coin (textured + metallic shading)
 
 .fvec projection[4]
 .fvec modelView[4]
@@ -13,9 +13,11 @@
 
 .out outpos position
 .out outcol color
+.out outtc0 texcoord0
 
 .alias inpos v0
 .alias innrm v1
+.alias intc0 v2
 
 .proc main
 	; Transform position to view space (r0)
@@ -72,5 +74,8 @@
 	min r5, c0.y, r5
 	mov r5.w, c0.y
 	mov outcol, r5
+
+	; Pass texture coordinates
+	mov outtc0, intc0
 	end
 .end

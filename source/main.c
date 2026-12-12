@@ -24,6 +24,7 @@
 #include "thumb.h"
 #include "subtitle.h"
 #include "coin3d.h"
+#include "relay_config.h"
 #include "docs.h"
 #include "vendor/qrcodegen.h"
 
@@ -174,8 +175,7 @@ static void load_list(void) {
 	/* 【末页信息收在这一处判定】换频道、换关键词、重新搜索……每条路径
 	 * 都会把 s_page 归 1,所以"回到第一页"就是"换了一批内容"的充要条件。
 	 * 分散到那 9 个赋值点各写一句,必然漏 —— 这一版就当场漏了两个
-	 * (ZL/ZR 切频道那两行是单行 if,和其他写法不一样)。
-	 * 同一条规矩写在多处、漏在某处,今天已经在线程回收上栽过一次了。 */
+		 * 同一条规矩写在多处、漏在某处,今天已经在线程回收上栽过一次了。 */
 	if (s_page == 1) s_page_end = 0;
 	set_status("加载中...", "loading...");
 	/* 【翻页时别清屏】先画一帧:**列表原样留着**,只在下屏状态条上提示。
@@ -306,8 +306,7 @@ static void draw_list(void) {
 			/* 坐标取整:小数位置会让文字/边缘在像素间跳,滚动看着发抖 */
 			float y = (float)(int)(LIST_Y + i * ROW_H - s_scroll);
 			if (y > 240) break;
-			if (i == s_sel)
-				ui_rect_z(0, y, 0.15f, 400, ROW_H - 4, UI_COL_SEL);
+			ui_theme_draw_card(4.0f, y, 392.0f, ROW_H - 4.0f, 0.14f, i == s_sel);
 			const C2D_Image *im = thumb_get(i);
 			if (im) {
 				C2D_DrawImageAt(*im, 6, y + 2, 0.2f, NULL, 1.0f, 1.0f);
@@ -363,6 +362,7 @@ static void draw_list(void) {
 		}
 	}
 	if (s_count == 0) {
+		coin3d_update(1.0f / 60.0f);
 		coin3d_draw();
 		float sw = ui_text_width(s_status, UI_SHARP);
 		ui_text_z(200.0f - sw * 0.5f, 206, 0.7f, UI_SHARP, UI_COL_DIM, s_status);
@@ -480,7 +480,7 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 	               hl == MODE_TOVIEW, touched, tx, ty, &hit);
 	if (hit) { act->toview = true; s_hl_mode = MODE_TOVIEW; hit = false; }
 
-	/* 底部状态或彩色按键提示栏(无 ZL/ZR) */
+	/* 底部状态或彩色按键提示栏(老 3DS 专属按键) */
 	{
 		int done = 0, total = 0;
 		bool busy = thumb_progress(&done, &total);
@@ -524,17 +524,11 @@ static int discover_relay_job(void *u) {
 }
 
 static bool edit_relay_url_via_ime(void) {
-	char input[256] = "";
-	if (ime_input("中转服务器地址 (如 192.168.1.100:18080)",
-	              net_relay_url(), input, sizeof(input))) {
-		char norm[256] = "";
-		net_set_relay_url(input, norm, sizeof(norm));
-		if (norm[0]) {
-			snprintf(s_busy, sizeof(s_busy), "已保存中转地址: %s", norm);
-			return true;
-		} else {
-			snprintf(s_busy, sizeof(s_busy), "已清除中转服务器地址");
-		}
+	BiliRelayConfig cfg;
+	relay_config_load(&cfg);
+	if (relay_config_edit_url_swkbd(&cfg)) {
+		snprintf(s_busy, sizeof(s_busy), "已保存中转地址: %s", net_relay_url());
+		return true;
 	}
 	return false;
 }
@@ -554,10 +548,12 @@ static void open_relay_menu(void) {
 		if ((kd & KEY_B) || net_is_shutting_down() || aptShouldClose())
 			break;
 
+		coin3d_update(1.0f / 60.0f);
 		ui_begin();
 		coin3d_draw();
-		ui_rect_z(0, 0, 0.6f, 400, 26, UI_COL_ACCENT);
-		ui_text_z(12, 3, 0.7f, UI_SHARP, UI_COL_WHITE, "中转服务器地址设置");
+		ui_rect_z(0, 0, 0.6f, 400, 26, UI_COL_HEADER);
+		ui_rect_z(0, 25, 0.61f, 400, 1, UI_COL_ACCENT);
+		ui_text_z(12, 3, 0.7f, UI_SHARP, UI_COL_ACCENT, "中转服务器地址设置");
 		ui_text_z(20, 206, 0.7f, UI_SHARP, UI_COL_DIM,
 		          "在下屏选择配置方式，保存后自动生效。");
 
@@ -571,31 +567,31 @@ static void open_relay_menu(void) {
 			ui_text(18.0f, 30.0f, UI_SHARP, UI_COL_ACCENT, "未配置（点击下方选项设置）");
 
 		/* 三个操作卡片 */
-		ui_draw_card(10.0f, 60.0f, 300.0f, 38.0f, UI_COL_ACCENT, 0, UI_COL_ACCENT_D, 0.40f);
-		bool hit_ime = ui_button(10.0f, 60.0f, 300.0f, 38.0f, "手动输入地址",
+		ui_theme_draw_card(10.0f, 60.0f, 300.0f, 38.0f, 0.40f, true);
+		bool hit_ime = ui_button(10.0f, 60.0f, 300.0f, 38.0f, "[A] 手动输入地址",
 		                         0, touched, tp.px, tp.py);
 
-		ui_draw_card(10.0f, 104.0f, 300.0f, 38.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
-		bool hit_disc = ui_button(10.0f, 104.0f, 300.0f, 38.0f, "局域网自动搜索",
+		ui_theme_draw_card(10.0f, 104.0f, 300.0f, 38.0f, 0.40f, false);
+		bool hit_disc = ui_button(10.0f, 104.0f, 300.0f, 38.0f, "[X] 局域网自动搜索",
 		                          0, touched, tp.px, tp.py);
 
-		ui_draw_card(10.0f, 148.0f, 300.0f, 38.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
-		bool hit_docs = ui_button(10.0f, 148.0f, 300.0f, 38.0f, "查看配置教学文档",
+		ui_theme_draw_card(10.0f, 148.0f, 300.0f, 38.0f, 0.40f, false);
+		bool hit_docs = ui_button(10.0f, 148.0f, 300.0f, 38.0f, "[Y] 打开三步配置引导",
 		                          0, touched, tp.px, tp.py);
 
 		if (msg[0]) {
 			ui_text_clipped(10.0f, 192.0f, UI_SHARP,
-			                msg_err ? UI_COL_ACCENT : UI_COL_TEXT, msg, 300.0f);
+			                msg_err ? UI_COL_ACCENT : UI_COL_BLUE, msg, 300.0f);
 		}
-		ui_text(10.0f, 214.0f, UI_SHARP, UI_COL_DIM, "点按选项操作   按 B 返回");
+		ui_text(10.0f, 214.0f, UI_SHARP, UI_COL_DIM, "[A] 输入  [X] 搜局域网  [Y] 引导  [B] 返回");
 		ui_end();
 
-		if (hit_ime) {
+		if (hit_ime || (kd & KEY_A)) {
 			if (edit_relay_url_via_ime()) {
 				snprintf(msg, sizeof(msg), "已保存: %s", net_relay_url());
 				msg_err = false;
 			}
-		} else if (hit_disc) {
+		} else if (hit_disc || (kd & KEY_X)) {
 			s_disc_url[0] = 0;
 			int r = run_bg(discover_relay_job, NULL, "正在搜索局域网服务端");
 			if (r == 0 && s_disc_url[0]) {
@@ -608,7 +604,7 @@ static void open_relay_menu(void) {
 				         "未发现局域网服务端，请确认已在电脑/手机启动或手动输入");
 				msg_err = true;
 			}
-		} else if (hit_docs) {
+		} else if (hit_docs || (kd & KEY_Y)) {
 			docs_run();
 		}
 	}
@@ -620,7 +616,40 @@ static void open_relay_menu(void) {
 	}
 }
 
+static void run_boot_splash(u64 duration_ms) {
+	u64 t0 = osGetTime();
+	while (aptMainLoop()) {
+		if (net_is_shutting_down() || aptShouldClose()) break;
+		hidScanInput();
+		u32 kd = hidKeysDown();
+		if (kd & (KEY_A | KEY_B | KEY_START | KEY_TOUCH)) break;
+		if (osGetTime() - t0 >= duration_ms) break;
+
+		coin3d_update(1.0f / 60.0f);
+		ui_begin();
+		coin3d_draw();
+		ui_text_z(164.0f, 206.0f, 0.7f, UI_SHARP, UI_COL_ACCENT, "BiliCTR");
+
+		ui_begin_bottom();
+		ui_theme_draw_card(20.0f, 64.0f, 280.0f, 112.0f, 0.40f, true);
+		ui_draw_sprite(UI_SPR_MINI_TV, 148.0f, 78.0f, 0.55f, 0, 1.0f, 1.0f);
+		{
+			const char *t1 = "BiliCTR " APP_VERSION;
+			float w1 = ui_text_width(t1, UI_SHARP);
+			ui_text_z(160.0f - w1 * 0.5f, 106.0f, 0.55f, UI_SHARP, UI_COL_TEXT, t1);
+			const char *t2 = "Old 3DS Cloud-Relay Bilibili Client";
+			float w2 = ui_text_width(t2, UI_SHARP);
+			ui_text_z(160.0f - w2 * 0.5f, 130.0f, 0.55f, UI_SHARP, UI_COL_DIM, t2);
+			const char *t3 = "按 A / B / 触屏跳过开屏动画";
+			float w3 = ui_text_width(t3, UI_SHARP);
+			ui_text_z(160.0f - w3 * 0.5f, 152.0f, 0.55f, UI_SHARP, UI_COL_BLUE, t3);
+		}
+		ui_end();
+	}
+}
+
 static void show_relay_guide_modal(bool is_playback_block) {
+	char modal_msg[128] = "";
 	while (aptMainLoop()) {
 		hidScanInput();
 		u32 kd = hidKeysDown();
@@ -630,63 +659,75 @@ static void show_relay_guide_modal(bool is_playback_block) {
 		if (net_is_shutting_down() || aptShouldClose())
 			break;
 
+		coin3d_update(1.0f / 60.0f);
 		ui_begin();
 		coin3d_draw();
-		ui_rect_z(0, 0, 0.6f, 400, 26, UI_COL_ACCENT);
-		ui_text_z(12, 3, 0.7f, UI_SHARP, UI_COL_WHITE,
-		          is_playback_block ? "未配置中转服务器" : "欢迎使用 BiliCTR");
+		ui_rect_z(0, 0, 0.6f, 400, 26, UI_COL_HEADER);
+		ui_rect_z(0, 25, 0.61f, 400, 1, UI_COL_ACCENT);
+		ui_text_z(12, 3, 0.7f, UI_SHARP, UI_COL_ACCENT,
+		          is_playback_block ? "未配置中转服务器" : "欢迎使用 BiliCTR · 首次引导");
 		ui_text_z(20, 206, 0.7f, UI_SHARP, UI_COL_DIM,
-		          "请在下方选择：输入服务器地址或阅读三端配置文档。");
+		          "请在下方选择：局域网搜索、手动输入或查看三步配置引导。");
 
 		ui_begin_bottom();
 		/* 模态引导卡片 */
-		ui_draw_card(12.0f, 10.0f, 296.0f, 220.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
-		ui_text_z(24.0f, 20.0f, 0.55f, UI_SHARP, UI_COL_ACCENT,
-		          is_playback_block ? "未配置中转服务器，无法播放视频" : "欢迎使用 BiliCTR");
-
-		if (is_playback_block) {
-			ui_text_z(24.0f, 46.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
-			          "请先配置中转服务器地址（支持手动");
-			ui_text_z(24.0f, 64.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
-			          "输入或局域网自动搜索），再播放视频。");
+		ui_rect_z(0.0f, 0.0f, 0.35f, BOT_SCREEN_W, BOT_SCREEN_H, UI_COL_OVERLAY);
+		ui_theme_draw_card(12.0f, 10.0f, 296.0f, 220.0f, 0.40f, true);
+		ui_text_z(24.0f, 18.0f, 0.55f, UI_SHARP, UI_COL_ACCENT,
+		          is_playback_block ? "未配置中转服务器，无法播放" : "欢迎使用 BiliCTR · 首次配置");
+		if (modal_msg[0]) {
+			ui_text_clipped_z(24.0f, 38.0f, 0.55f, UI_SHARP, UI_COL_BLUE, modal_msg, 272.0f);
 		} else {
-			ui_text_z(24.0f, 46.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
-			          "检测到尚未配置中转服务器地址。未");
-			ui_text_z(24.0f, 64.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
-			          "配置将无法正常播放视频，是否现在");
-			ui_text_z(24.0f, 82.0f, 0.55f, UI_SHARP, UI_COL_TEXT,
-			          "输入服务器地址？");
+			ui_text_clipped_z(24.0f, 38.0f, 0.55f, UI_SHARP, UI_COL_DIM,
+			                  "配置将自动保存至 sdmc:/3ds/BiliCTR/config.ini", 272.0f);
 		}
 
-		ui_draw_card(24.0f, 106.0f, 272.0f, 36.0f, UI_COL_ACCENT, 0, UI_COL_ACCENT_D, 0.45f);
-		bool hit_a = ui_button(24.0f, 106.0f, 272.0f, 36.0f,
-		                       is_playback_block ? "[A] 前往设置服务器" : "[A] 立即输入地址",
-		                       0, touched, tp.px, tp.py);
+		ui_theme_draw_card(24.0f, 62.0f, 272.0f, 34.0f, 0.45f, false);
+		bool hit_x = ui_button(24.0f, 62.0f, 272.0f, 34.0f,
+		                       "[X] 局域网自动搜索", 0, touched, tp.px, tp.py);
 
-		ui_draw_card(24.0f, 148.0f, 272.0f, 34.0f, UI_COL_BG, UI_COL_BORDER, 0, 0.45f);
-		bool hit_y = ui_button(24.0f, 148.0f, 272.0f, 34.0f,
-		                       "[Y] 阅读配置文档", 0, touched, tp.px, tp.py);
+		ui_theme_draw_card(24.0f, 102.0f, 272.0f, 34.0f, 0.45f, true);
+		bool hit_a = ui_button(24.0f, 102.0f, 272.0f, 34.0f,
+		                       "[A] 手动输入中转地址", 0, touched, tp.px, tp.py);
 
-		ui_draw_card(24.0f, 188.0f, 272.0f, 32.0f, UI_COL_BG, UI_COL_BORDER, 0, 0.45f);
-		bool hit_b = ui_button(24.0f, 188.0f, 272.0f, 32.0f,
+		ui_theme_draw_card(24.0f, 142.0f, 272.0f, 34.0f, 0.45f, false);
+		bool hit_y = ui_button(24.0f, 142.0f, 272.0f, 34.0f,
+		                       "[Y] 打开三步配置引导", 0, touched, tp.px, tp.py);
+
+		ui_theme_draw_card(24.0f, 182.0f, 272.0f, 32.0f, 0.45f, false);
+		bool hit_b = ui_button(24.0f, 182.0f, 272.0f, 32.0f,
 		                       is_playback_block ? "[B] 返回" : "[B] 稍后再说",
 		                       0, touched, tp.px, tp.py);
 		ui_end();
 
-		if (hit_a || (kd & KEY_A)) {
-			if (is_playback_block) {
-				open_relay_menu();
-				if (net_has_relay()) break;
+		if (hit_x || (kd & KEY_X)) {
+			s_disc_url[0] = 0;
+			int r = run_bg(discover_relay_job, NULL, "正在搜索局域网服务端");
+			if (r == 0 && s_disc_url[0]) {
+				char norm[256] = "";
+				net_set_relay_url(s_disc_url, norm, sizeof(norm));
+				bili_init();
+				s_page = 1;
+				load_list();
+				break;
 			} else {
-				if (edit_relay_url_via_ime() && net_has_relay()) {
-					bili_init();
-					s_page = 1;
-					load_list();
-					break;
-				}
+				snprintf(modal_msg, sizeof(modal_msg), "未探测到服务端，请按 A 手动输入");
+			}
+		} else if (hit_a || (kd & KEY_A)) {
+			if (edit_relay_url_via_ime() && net_has_relay()) {
+				bili_init();
+				s_page = 1;
+				load_list();
+				break;
 			}
 		} else if (hit_y || (kd & KEY_Y)) {
 			docs_run();
+			if (net_has_relay()) {
+				bili_init();
+				s_page = 1;
+				load_list();
+				break;
+			}
 		} else if (hit_b || (kd & KEY_B)) {
 			break;
 		}
@@ -1217,6 +1258,8 @@ static void play_selected(void) {
 			set_status(msg, "get cid failed (see console)");
 			snprintf(s_busy, sizeof(s_busy), "%s", msg);  /* 状态条留原因 */
 			s_busy_minimal = false;
+			if (!net_is_shutting_down()) coin3d_init();
+			if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 			return;
 		}
 	}
@@ -1408,6 +1451,7 @@ int main(void) {
 		s_show_first_guide = true;
 	}
 	ui_bottom_debug(false); /* 启动完成,切到操作提示面板 */
+	run_boot_splash(2800);
 
 
 	while (aptMainLoop()) {
@@ -1554,7 +1598,7 @@ int main(void) {
 		if (kDown & KEY_L && s_page > 1) { s_page--; load_list(); }
 		if ((kDown & (KEY_DLEFT | KEY_DRIGHT)) ||
 		    ((kDown & KEY_SELECT) && !(hidKeysHeld() & KEY_START))) {
-			/* 老 3DS 无 ZL/ZR: 十字键左右 / SELECT 切换常用频道 */
+			/* 老 3DS 按键: 十字键左右 / SELECT 切换常用频道 */
 			if (kDown & KEY_DLEFT) {
 				if (s_mode == MODE_POPULAR) s_mode = bili_logged_in() ? MODE_TOVIEW : MODE_RECOMMEND;
 				else if (s_mode == MODE_RECOMMEND) s_mode = MODE_POPULAR;
