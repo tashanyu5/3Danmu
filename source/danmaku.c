@@ -1,4 +1,5 @@
 #include <3ds.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,88 +9,174 @@
 #include "net.h"
 #include "ui.h"
 
-/* 容量上限按机型给:New 3DS 内存与 GPU 都宽裕,老机型保守些。
- * 一条 DmItem 约 112 字节 → 3000 条约 330KB,HBL 下完全吃得下 */
-#define DM_MAX_N3   3000
-#define DM_MAX_OLD  1500
-#define DM_DRAW_N3    80      /* 单帧最多绘制条数 */
-#define DM_DRAW_OLD   48
-#define DM_MAX_ROWS 18        /* 行数上限(小字号时) */
-#define DM_LIFE     8.0f      /* 一条弹幕横穿屏幕的秒数 */
-#define DM_TEXTLEN  96
+/* 容量上限按机型给:New 3DS 内存与 GPU 都宽裕,老机型保守些 */
+#define DM_MAX_N3       3000
+#define DM_MAX_OLD      1500
+#define DM_ACTIVE_MAX     32      /* 静态在屏弹幕槽位上限(老 3DS 零堆分配) */
+#define DM_MAX_TRACKS     16      /* 轨道池上限 */
+#define DM_TEXTBUF_GLYPHS 2048    /* 专用字形缓冲容量(32 * 40 字 <= 1280) */
+#define DM_LIFE           8.0f    /* 一条弹幕横穿屏幕的秒数 */
+#define DM_GAP_PX        16.0f    /* 同轨道入场最小横向间距(px) */
+#define DM_CATCHUP_GAP    8.0f    /* 前一条离屏时后一条的最小安全距离(px) */
+#define DM_MAX_CHARS      40      /* 单条弹幕最多保留 UTF-8 字符数 */
+#define DM_TEXTLEN       160      /* 40 个 4 字节 UTF-8 字符 + NUL */
+#define DM_ROW_UNSET    0xFF
+#define DM_ROW_SKIP     0xFE
 
 typedef struct {
 	float t;                  /* 出现时间(秒) */
-	uint32_t color;           /* C2D 颜色 */
-	float w;                  /* 文本像素宽(懒计算,<0 未算) */
-	uint8_t row;
+	uint32_t rgb;             /* C2D RGB 颜色(alpha 由全局透明度统一控制) */
+	uint8_t row;              /* DM_ROW_UNSET / DM_ROW_SKIP / 轨道号 */
 	char text[DM_TEXTLEN];
 } DmItem;
+
+/* 在屏弹幕静态槽位:入场时仅解析与优化一次 C2D_Text,每帧只改 x */
+typedef struct {
+	bool active;
+	bool parsed;
+	bool is_local;
+	uint8_t row;
+	int16_t src_idx;          /* >=0 对应 s_items[src_idx], <0 对应 s_local[-1-src_idx] */
+	float t;
+	float w;
+	float x;
+	uint32_t rgb;
+	C2D_Text text_obj;
+} DmActive;
 
 static DmItem *s_items = NULL;
 static volatile int s_count = 0;      /* 发布后才 >0(渲染线程只读) */
 static volatile int s_loading = 0;    /* 后台加载中 */
 static Thread s_thread = NULL;
 static int64_t s_pending_cid = 0;
-static float s_scale = 0.52f; /* 字号(dm_set_size)。0.52 = 清晰档,见 ui.c eff_scale */
-static float s_row_h = 16.0f;
-static int   s_rows  = 14;    /* 滚动行数 = 可用高度/行高,随字号与覆盖范围变 */
-/* 覆盖范围档位:0=全屏 1=1/2 2=1/4 3=1/8(从顶部往下算) */
-static int   s_area  = 0;
-static const float DM_AREA_FRAC[4] = { 1.0f, 0.5f, 0.25f, 0.125f };
-static int s_cursor = 0;      /* 第一个可能仍在屏上的下标 */
-static double s_last_clock = 0;
-static volatile int s_fresh = 0;   /* 刚发布新数据,首次绘制要对齐当前时刻 */
 
-/* 行占用:记录每行最后一条弹幕的出现时间与宽度,用来算它此刻的右边缘。
- * 行号不再预先按 i%ROWS 轮排,而是入场时挑最空的一行 */
-/* 机型相关的两个上限,首次使用时查一次 */
-static int s_max = 0, s_draw_max = 0;
+static float s_scale = UI_SHARP;      /* 字号(0.52 = 清晰档 1:1) */
+static float s_row_h = 20.0f;         /* 固定轨道高度(中号 20px) */
+static int   s_rows  = 6;             /* 默认 1/2 屏 = 6 条轨道 */
+/* 覆盖范围档位:0=全屏(~11轨) 1=1/2(6轨,默认) 2=1/4(3轨) 3=1/8(1轨) */
+static int   s_area  = 1;
+static int   s_opacity = 85;          /* 弹幕透明度百分比(默认 85%) */
+
+static int s_cursor = 0;
+static double s_last_clock = -1.0;
+static double s_last_drawn_clock = -1e9;
+static volatile int s_fresh = 0;
+static bool s_just_reset = false;
+
+static DmActive s_active[DM_ACTIVE_MAX];
+static int s_active_count = 0;
+static C2D_TextBuf s_dm_buf = NULL;
+
+static int s_max = 0;
 static void limits_init(void) {
 	if (s_max) return;
 	bool n3 = false;
 	APT_CheckNew3DS(&n3);
-	s_max      = n3 ? DM_MAX_N3  : DM_MAX_OLD;
-	s_draw_max = n3 ? DM_DRAW_N3 : DM_DRAW_OLD;
+	s_max = n3 ? DM_MAX_N3 : DM_MAX_OLD;
 }
 
 /* 自己发的弹幕(本地即时显示,高亮色) */
 #define LOCAL_MAX 8
-typedef struct { float t; float w; uint8_t row; char text[DM_TEXTLEN]; } LocalDm;
+typedef struct { float t; uint8_t row; char text[DM_TEXTLEN]; } LocalDm;
 static LocalDm s_local[LOCAL_MAX];
 static int s_nlocal = 0;
 
-static float s_row_t[DM_MAX_ROWS];
-static float s_row_w[DM_MAX_ROWS];
-static bool  s_row_used[DM_MAX_ROWS];
-
-static void rows_clear(void) {
-	for (int i = 0; i < DM_MAX_ROWS; i++) s_row_used[i] = false;
+/* 按 UTF-8 字符边界安全截断到最多 max_chars 个字符,绝不截断半个汉字 */
+static void utf8_truncate_chars(char *s, int max_chars) {
+	if (!s || max_chars <= 0) { if (s) s[0] = 0; return; }
+	int chars = 0;
+	unsigned char *p = (unsigned char *)s;
+	while (*p) {
+		if ((*p & 0xC0) != 0x80) {
+			if (chars >= max_chars) {
+				*p = 0;
+				return;
+			}
+			chars++;
+		}
+		p++;
+	}
 }
 
-/* 行数 = 可用高度 / 行高。可用高度 = 上屏 234px x 覆盖范围。
- * 【为什么允许只剩 1 行】1/8 屏(约 29px)在大字号下就只装得下一行 ——
- * 那正是用户选它的本意。旧代码的下限 4 会让 1/4 和 1/8 变成同一档。 */
+static bool ensure_dm_buf(void) {
+	if (!s_dm_buf)
+		s_dm_buf = C2D_TextBufNew(DM_TEXTBUF_GLYPHS);
+	return s_dm_buf != NULL;
+}
+
+static void pool_clear(void) {
+	memset(s_active, 0, sizeof(s_active));
+	s_active_count = 0;
+	s_last_drawn_clock = -1e9;
+	if (s_dm_buf) C2D_TextBufClear(s_dm_buf);
+}
+
+static const char *slot_text(const DmActive *sl) {
+	if (sl->is_local) {
+		int li = -1 - (int)sl->src_idx;
+		if (li >= 0 && li < s_nlocal) return s_local[li].text;
+		return NULL;
+	}
+	if (sl->src_idx >= 0 && sl->src_idx < s_count && s_items)
+		return s_items[sl->src_idx].text;
+	return NULL;
+}
+
+/* 将单个在屏槽位解析并优化进专用 C2D_TextBuf(仅入场调用一次) */
+static bool slot_parse(DmActive *sl) {
+	if (sl->parsed) return true;
+	if (!ensure_dm_buf()) return false;
+	const char *txt = slot_text(sl);
+	if (!txt || !txt[0]) return false;
+
+	C2D_Font font = ui_font();
+	float eff = ui_eff_scale(s_scale);
+	if (!C2D_TextFontParse(&sl->text_obj, font, s_dm_buf, txt)) {
+		/* 专用 arena 满时:清空并仅重建当前仍存活的 <=32 条在屏槽位 */
+		C2D_TextBufClear(s_dm_buf);
+		for (int i = 0; i < DM_ACTIVE_MAX; i++) {
+			if (&s_active[i] != sl) s_active[i].parsed = false;
+		}
+		if (!C2D_TextFontParse(&sl->text_obj, font, s_dm_buf, txt))
+			return false;
+		for (int i = 0; i < DM_ACTIVE_MAX; i++) {
+			DmActive *other = &s_active[i];
+			if (!other->active || other == sl) continue;
+			const char *ot = slot_text(other);
+			if (!ot || !ot[0] ||
+			    !C2D_TextFontParse(&other->text_obj, font, s_dm_buf, ot)) {
+				other->active = false;
+				if (s_active_count > 0) s_active_count--;
+				continue;
+			}
+			C2D_TextOptimize(&other->text_obj);
+			other->parsed = true;
+		}
+	}
+	C2D_TextOptimize(&sl->text_obj);
+	float h = 0.0f;
+	C2D_TextGetDimensions(&sl->text_obj, eff, eff, &sl->w, &h);
+	sl->parsed = true;
+	return true;
+}
+
 static void rows_recalc(void) {
-	float avail = 234.0f * DM_AREA_FRAC[s_area];
+	/* 全屏留出底部约 20px 给字幕,半屏/1/4/1/8 严格按 240px 比例切分 */
+	static const float AREA_H[4] = { 220.0f, 120.0f, 60.0f, 30.0f };
+	float avail = AREA_H[s_area];
 	int n = (s_row_h > 1.0f) ? (int)(avail / s_row_h) : 1;
 	if (n < 1) n = 1;
-	if (n > DM_MAX_ROWS) n = DM_MAX_ROWS;
+	if (n > DM_MAX_TRACKS) n = DM_MAX_TRACKS;
 	s_rows = n;
 }
 
-/* 行数变了:旧行号可能已超出新行数(会画到范围外),全部作废重排 */
 static void rows_reassign(void) {
-	for (int i = 0; i < s_count; i++) s_items[i].row = 0xFF;
-	for (int i = 0; i < s_nlocal; i++) s_local[i].row = 0xFF;
-	rows_clear();
+	for (int i = 0; i < s_count; i++) s_items[i].row = DM_ROW_UNSET;
+	for (int i = 0; i < s_nlocal; i++) s_local[i].row = DM_ROW_UNSET;
+	pool_clear();
+	s_just_reset = true;
 }
 
-/* 字号 / 覆盖范围任何一边动了都走这里。
- * 【必须无条件重算一次,不能"值没变就早退"】s_rows 的静态初值 14 和
- * 234/19=12 对不上,而默认档(中号 + 全屏)恰好两边都"没变" ——
- * 早退就把这次校正一起跳过了,最底下两行画在 y=230/249,
- * 也就是**屏幕外**。落在那两行的弹幕从来没人见过。 */
 static void layout_apply(void) {
 	int old = s_rows;
 	rows_recalc();
@@ -97,15 +184,21 @@ static void layout_apply(void) {
 }
 
 int dm_rows(void) { return s_rows; }
-
 int dm_count(void) { return s_count; }
 bool dm_loading(void) { return s_loading != 0; }
+
+void dm_set_opacity(int pct) {
+	if (pct < 0) pct = 0;
+	if (pct > 100) pct = 100;
+	s_opacity = pct;
+}
+
+int dm_opacity(void) { return s_opacity; }
 
 /* ---------- 解压 ---------- */
 
 static uint8_t *dm_inflate(const uint8_t *in, size_t inlen, size_t *outlen) {
 	limits_init();
-	/* 解压后的 XML 上限:条数上限提高后,原来的 6MB 会成为新的瓶颈 */
 	size_t hard = (s_max > DM_MAX_OLD ? 10u : 6u) * 1024 * 1024;
 	size_t cap = inlen * 8 + 65536;
 	if (cap > hard) cap = hard;
@@ -115,7 +208,6 @@ static uint8_t *dm_inflate(const uint8_t *in, size_t inlen, size_t *outlen) {
 	for (int mode = 0; mode < 2; mode++) {
 		z_stream zs;
 		memset(&zs, 0, sizeof(zs));
-		/* 先按 raw deflate(B 站 dm 接口),失败再按 zlib/gzip 自动 */
 		if (inflateInit2(&zs, mode == 0 ? -MAX_WBITS : 15 + 32) != Z_OK)
 			continue;
 		zs.next_in = (Bytef *)in;
@@ -158,7 +250,6 @@ static int dm_cmp(const void *a, const void *b) {
 }
 
 static int dm_parse(const char *xml) {
-	/* 先数总量,决定抽样间隔 */
 	limits_init();
 	int total = 0;
 	for (const char *p = xml; (p = strstr(p, "<d p=\"")); p += 6)
@@ -193,29 +284,28 @@ static int dm_parse(const char *xml) {
 		const char *end = strstr(txt, "</d>");
 		if (!end) break;
 		size_t len = (size_t)(end - txt);
-		if (len == 0 || len >= DM_TEXTLEN) len = len >= DM_TEXTLEN ? DM_TEXTLEN - 1 : len;
+		if (len == 0) { p = end; continue; }
+		if (len >= DM_TEXTLEN) len = DM_TEXTLEN - 1;
 
 		DmItem *it = &items[n];
 		it->t = t;
 		memcpy(it->text, txt, len);
 		it->text[len] = 0;
 		xml_unescape(it->text);
-		if (!it->text[0]) continue;
-		it->color = C2D_Color32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF,
-		                        rgb & 0xFF, 0xE6);
-		it->w = -1.0f;
+		utf8_truncate_chars(it->text, DM_MAX_CHARS);
+		if (!it->text[0]) { p = end; continue; }
+		it->rgb = C2D_Color32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF,
+		                      rgb & 0xFF, 0xFF);
+		it->row = DM_ROW_UNSET;
 		n++;
 		p = end;
 	}
 	if (step > 1)
 		printf("danmaku: %d total, sampled 1/%d\n", total, step);
 	qsort(items, (size_t)n, sizeof(DmItem), dm_cmp);
-	for (int i = 0; i < n; i++)
-		items[i].row = 0xFF;          /* 0xFF = 尚未分配行,入场时再挑 */
-	/* 原子发布:先写数组指针,内存屏障后再公布条数 */
 	s_items = items;
 	s_cursor = 0;
-	s_last_clock = 0;
+	s_last_clock = -1.0;
 	s_fresh = 1;
 	__dmb();
 	s_count = n;
@@ -224,20 +314,20 @@ static int dm_parse(const char *xml) {
 
 /* ---------- 对外 ---------- */
 
-/* 仅释放数据,不碰线程(供 dm_load 内部与 dm_free 共用) */
 static void dm_clear_items(void) {
 	s_count = 0;
 	__dmb();
 	free(s_items);
 	s_items = NULL;
 	s_cursor = 0;
+	pool_clear();
 }
 
 int dm_load(int64_t cid) {
 	dm_clear_items();
 	if (!net_has_relay()) return -1;
 	char url[320], cidstr[24];
-	{	/* i64 → str(newlib 无 %lld) */
+	{
 		char tmp[24]; int i = 0, o = 0;
 		uint64_t u = (uint64_t)cid;
 		do { tmp[i++] = (char)('0' + u % 10); u /= 10; } while (u);
@@ -255,9 +345,9 @@ int dm_load(int64_t cid) {
 	}
 
 	int n;
-	if (res.data[0] == '<') {          /* 未压缩 */
+	if (res.data[0] == '<') {
 		n = dm_parse(res.data);
-	} else {                            /* deflate */
+	} else {
 		size_t xlen = 0;
 		uint8_t *xml = dm_inflate((const uint8_t *)res.data, res.len, &xlen);
 		if (!xml) { net_response_free(&res); return -1; }
@@ -270,15 +360,6 @@ int dm_load(int64_t cid) {
 }
 
 void dm_free(void) {
-	/* 【退出路径上的 join 超时要分场景】
-	 * 这三个后台线程(弹幕/字幕/评论)只在播放时存在 —— 这正是
-	 * 「只有播放中按 HOME→X 才卡」的一大块原因:原本每个最多等 8~10 秒,
-	 * 三个加起来能到半分钟,系统就一直停在 "Closing software"。
-	 * 系统要关我们时网络已被 net_shutdown_begin 封死、线程都在往外走,
-	 * 再按秒等没有意义,压到 0.5 秒。
-	 *
-	 * 【超时后不能 threadFree】线程还在跑,释放它的 Thread 结构就是
-	 * use-after-free。只能 threadDetach 丢下它,让进程收尾时一起带走。 */
 	if (s_thread) {
 		u64 ns = net_is_shutting_down() ? 500000000ULL : 10000000000ULL;
 		if (R_FAILED(threadJoin(s_thread, ns))) {
@@ -291,16 +372,16 @@ void dm_free(void) {
 	}
 	s_loading = 0;
 	dm_clear_items();
+	if (s_dm_buf) {
+		C2D_TextBufDelete(s_dm_buf);
+		s_dm_buf = NULL;
+	}
 }
 
 /* ---------- 异步加载 ---------- */
 
 static void dm_thread_main(void *arg) {
 	(void)arg;
-	/* 立刻开始:开头的弹幕一条都不能漏。
-	 * 网络不稳时 0.3 秒连打 3 次会一秒内全烧完,整场就没弹幕了。
-	 * 改为退避重试(0.5s→1s→1.5s→2s→2.5s→3s),总窗口约 10 秒,
-	 * 落在播放器"等弹幕"的 20 秒上限之内 —— Wi-Fi 抖一下也能等到 */
 	for (int try_ = 0; try_ < 7; try_++) {
 		if (dm_load(s_pending_cid) >= 0) break;
 		if (try_ == 6) { printf("danmaku gave up\n"); break; }
@@ -314,43 +395,35 @@ static void dm_thread_main(void *arg) {
 }
 
 void dm_load_async(int64_t cid) {
-	s_nlocal = 0;      /* 换视频,清掉自己发的 */
+	s_nlocal = 0;
 	dm_free();
 	s_pending_cid = cid;
 	s_loading = 1;
-	/* 挑空闲核心:core3(New3DS 备用)→ core1(系统核,已申请时间片)→ 任意。
-	 * 优先级调低,不与解码/呈现抢 CPU */
-	static const int cores[] = { 3, 2, -2 };   /* 核心 1 是系统核,别碰 */
+	static const int cores[] = { 3, 2, -2 };
 	for (int i = 0; i < 3 && !s_thread; i++)
 		s_thread = threadCreate(dm_thread_main, NULL, 32 * 1024, 0x38, cores[i], false);
-	if (!s_thread) {             /* 建不了线程就同步加载 */
+	if (!s_thread) {
 		dm_load(cid);
 		s_loading = 0;
 	}
 }
 
 void dm_add_local(const char *text, double t) {
-	LocalDm *d = &s_local[s_nlocal % LOCAL_MAX];
+	if (!text || !text[0]) return;
+	int idx = s_nlocal % LOCAL_MAX;
+	LocalDm *d = &s_local[idx];
 	if (s_nlocal < LOCAL_MAX) s_nlocal++;
 	d->t = (float)t;
-	d->w = -1.0f;
-	d->row = 0xFF;
+	d->row = DM_ROW_UNSET;
 	snprintf(d->text, sizeof(d->text), "%s", text);
+	utf8_truncate_chars(d->text, DM_MAX_CHARS);
 }
 
 void dm_set_size(int level) {
-	/* 中档 = 0.52:正好落进 ui.c 的吸附窗口,按字形原生 1:1 画,最清晰。
-	 * 小(0.39)/大(0.78)刻意取在窗口**外** —— 用户要的就是不同尺寸,
-	 * 不能被吸附拉回同一档;非原生尺寸发软是自选的代价。
-	 * 【行高必须按"吸附后"的实际字高算】曾经行高用原始 0.45 算而字形被
-	 * 吸附放大画,行装不下字 —— 挤行。现在中档行高按 1:1 字高给。 */
-	float sc = (level <= 0) ? 0.39f : (level >= 2) ? 0.78f : 0.52f;
+	float sc = (level <= 0) ? 0.39f : (level >= 2) ? 0.78f : UI_SHARP;
 	if (sc != s_scale) {
 		s_scale = sc;
-		s_row_h = 19.0f * (sc / 0.52f);
-		/* 字号变了:宽度缓存作废,行号一定要重排(行高跟着变了) */
-		for (int i = 0; i < s_count; i++) s_items[i].w = -1.0f;
-		for (int i = 0; i < s_nlocal; i++) s_local[i].w = -1.0f;
+		s_row_h = 20.0f * (sc / UI_SHARP);
 		rows_recalc();
 		rows_reassign();
 		return;
@@ -362,93 +435,199 @@ void dm_set_area(int level) {
 	if (level < 0) level = 0;
 	if (level > 3) level = 3;
 	s_area = level;
-	/* 只动行数,字宽不受影响 —— 别把宽度缓存也清了,那是几百次字形解析 */
 	layout_apply();
 }
 
 void dm_reset(void) {
 	s_cursor = 0;
-	s_last_clock = 0;
-	rows_clear();
-	for (int i = 0; i < s_count; i++) s_items[i].row = 0xFF;
+	s_last_clock = -1.0;
+	s_just_reset = true;
+	pool_clear();
+	for (int i = 0; i < s_count; i++) s_items[i].row = DM_ROW_UNSET;
 }
 
-static void draw_local(double clock, float xoff) {
+/* 碰撞检测:在 [0, s_rows) 中挑选不会发生入场或中途追尾的轨道。
+ * force_fallback = true 时(仅用于本地自发弹幕)退化为选最空轨道;
+ * 普通弹幕返回 -1 表示全轨道均会碰撞,直接丢弃。 */
+static int pick_track(double clock, float spawn_t, float new_w, bool force_fallback) {
+	int best = -1;
+	float best_tail = 1e9f;
+	int fb_best = 0;
+	float fb_tail = 1e9f;
+
+	for (int r = 0; r < s_rows; r++) {
+		float max_tail = -1e9f;
+		float latest_t = -1e9f;
+		bool has_active = false;
+		for (int i = 0; i < DM_ACTIVE_MAX; i++) {
+			const DmActive *sl = &s_active[i];
+			if (!sl->active || sl->row != r) continue;
+			float tail = sl->x + sl->w;
+			if (!has_active || tail > max_tail) {
+				max_tail = tail;
+				latest_t = sl->t;
+				has_active = true;
+			}
+		}
+		if (!has_active) return r;   /* 空轨道立即可用 */
+
+		if (max_tail < fb_tail) {
+			fb_tail = max_tail;
+			fb_best = r;
+		}
+		/* 1. 入场安全间距检测 */
+		if (max_tail > 400.0f - DM_GAP_PX) continue;
+		/* 2. 追尾检测:前一条尾部离开屏幕左缘(x=0)时,新弹幕头部不得追上 */
+		double prev_leave = (double)latest_t + (double)DM_LIFE;
+		if (prev_leave > (double)spawn_t) {
+			double prog_at_leave = (prev_leave - (double)spawn_t) / (double)DM_LIFE;
+			float new_x_at_leave = 400.0f - (float)prog_at_leave * (400.0f + new_w);
+			if (new_x_at_leave < DM_CATCHUP_GAP) continue;
+		}
+		if (max_tail < best_tail) {
+			best_tail = max_tail;
+			best = r;
+		}
+	}
+	(void)clock;
+	if (best >= 0) return best;
+	return force_fallback ? fb_best : -1;
+}
+
+static int alloc_slot(void) {
+	for (int i = 0; i < DM_ACTIVE_MAX; i++) {
+		if (!s_active[i].active) return i;
+	}
+	return -1;
+}
+
+static void spawn_item(double clock, int16_t src_idx, bool is_local, float t, uint32_t rgb) {
+	int idx = alloc_slot();
+	if (idx < 0) return;
+
+	DmActive *sl = &s_active[idx];
+	memset(sl, 0, sizeof(*sl));
+	sl->active = true;
+	sl->is_local = is_local;
+	sl->src_idx = src_idx;
+	sl->t = t;
+	sl->rgb = rgb;
+
+	if (!slot_parse(sl)) {
+		sl->active = false;
+		return;
+	}
+
+	int r = pick_track(clock, t, sl->w, is_local);
+	if (r < 0) {
+		sl->active = false;
+		return;
+	}
+
+	sl->row = (uint8_t)r;
+	float prog = (float)((clock - (double)t) / (double)DM_LIFE);
+	sl->x = 400.0f - prog * (400.0f + sl->w);
+	if (sl->x + sl->w < 0.0f) {
+		sl->active = false;
+		return;
+	}
+	if (is_local) s_local[-1 - src_idx].row = (uint8_t)r;
+	else          s_items[src_idx].row = (uint8_t)r;
+	s_active_count++;
+}
+
+static void update_pool(double clock) {
+	/* 1. 刷新已有槽位坐标并即时回收离开屏幕的槽位 */
+	for (int i = 0; i < DM_ACTIVE_MAX; i++) {
+		DmActive *sl = &s_active[i];
+		if (!sl->active) continue;
+		float prog = (float)((clock - (double)sl->t) / (double)DM_LIFE);
+		sl->x = 400.0f - prog * (400.0f + sl->w);
+		if (sl->x + sl->w < 0.0f || clock < (double)sl->t - 0.5) {
+			sl->active = false;
+			if (s_active_count > 0) s_active_count--;
+		}
+	}
+	if (s_active_count == 0 && s_dm_buf) {
+		C2D_TextBufClear(s_dm_buf);
+	}
+
+	/* 2. 本地自发弹幕入场 */
 	for (int i = 0; i < s_nlocal; i++) {
 		LocalDm *d = &s_local[i];
-		if (clock < d->t || clock > d->t + DM_LIFE) continue;
-		if (d->w < 0) d->w = ui_text_width(d->text, s_scale);
-		if (d->row == 0xFF) d->row = (uint8_t)(i % s_rows);
-		float prog = (float)((clock - d->t) / DM_LIFE);
-		float x = 400.0f - prog * (400.0f + d->w);
-		if (x + d->w < 0 || x > 400) continue;
-		/* 高亮色 + 微描边感(错位重画),一眼认出是自己的 */
-		ui_text(x + xoff + 1, 3.0f + d->row * s_row_h, s_scale,
-		        C2D_Color32(0, 0, 0, 0xC0), d->text);
-		ui_text(x + xoff, 2.0f + d->row * s_row_h, s_scale,
-		        UI_COL_ACCENT, d->text);
+		if (d->row != DM_ROW_UNSET) continue;
+		if (clock < (double)d->t || clock > (double)d->t + (double)DM_LIFE) continue;
+		spawn_item(clock, (int16_t)(-1 - i), true, d->t, UI_COL_ACCENT);
+	}
+
+	if (!s_items || s_count == 0) return;
+
+	if (s_fresh) {
+		s_cursor = 0;
+		s_fresh = 0;
+		s_just_reset = true;
+	}
+	if (s_last_clock >= 0.0 && fabs(clock - s_last_clock) > 1.5) {
+		/* 跳转或时钟大幅跳变:清空屏幕弹幕池并重新对齐 */
+		dm_reset();
+	}
+	s_last_clock = clock;
+
+	if (s_just_reset) {
+		/* 跳转后仅跳过旧弹幕,从新时间点附近平滑入场 */
+		while (s_cursor < s_count && (double)s_items[s_cursor].t < clock - 1.0)
+			s_cursor++;
+		s_just_reset = false;
+	} else {
+		while (s_cursor < s_count &&
+		       (double)s_items[s_cursor].t + (double)DM_LIFE < clock)
+			s_cursor++;
+	}
+
+	/* 3. 新弹幕入场(槽位上限内按时间顺序尝试入场) */
+	for (int i = s_cursor; i < s_count && s_active_count < DM_ACTIVE_MAX; i++) {
+		DmItem *it = &s_items[i];
+		if ((double)it->t > clock) break;
+		if (it->row != DM_ROW_UNSET) continue;
+		if (clock > (double)it->t + (double)DM_LIFE) {
+			it->row = DM_ROW_SKIP;
+			continue;
+		}
+		spawn_item(clock, (int16_t)i, false, it->t, it->rgb);
+		if (it->row == DM_ROW_UNSET)
+			it->row = DM_ROW_SKIP;   /* 轨道满/碰撞:丢弃该条防重叠 */
 	}
 }
 
 void dm_draw(double clock, float xoff) {
-	/* 【这一路不加重】界面文字画两遍是为了补 12px 汉字的半格墨,
-	 * 但弹幕单帧上限 80 条、3D 还要双眼各来一遍 —— 加倍会顶穿 citro2d
-	 * 的顶点预算,而顶穿之后是**静默丢绘制**(画面残缺,且很难归因)。
-	 * 弹幕本来就在动、也不用逐字细读,少这一遍看不出来。 */
-	ui_text_boost(false);
-	draw_local(clock, xoff);
-	if (!s_items || s_count == 0) { ui_text_boost(true); return; }
+	if (s_opacity <= 0) return;
 
-	if (s_fresh) {
-		/* 数据刚发布:从头重扫、清空行占用。
-		 * 注意这里**不跳过**任何弹幕——即使数据是播到一半才到的,
-		 * 该出现的也照样出现(挤一点也不能漏)。真正的解法是不让它迟到:
-		 * 选中视频按 A 的那一刻就开始下载,并且播放器会等它就绪 */
-		s_cursor = 0;
-		rows_clear();
-		s_last_clock = clock;
-		s_fresh = 0;
+	/* 3D 模式下同一帧左右眼会以相同的 clock 调两次 dm_draw,仅首眼更新池 */
+	if (clock != s_last_drawn_clock) {
+		update_pool(clock);
+		s_last_drawn_clock = clock;
 	}
-	if (clock < s_last_clock - 1.0) {   /* 时间回跳:重扫并清行占用 */
-		s_cursor = 0;
-		rows_clear();
-	}
-	s_last_clock = clock;
+	if (s_active_count == 0) return;
 
-	/* 推进游标:跳过已完全滚出屏幕的 */
-	while (s_cursor < s_count && s_items[s_cursor].t + DM_LIFE < clock)
-		s_cursor++;
+	float eff = ui_eff_scale(s_scale);
+	uint8_t alpha = (uint8_t)((s_opacity * 255 + 50) / 100);
+	uint8_t sh_alpha = (uint8_t)((alpha * 192) / 255);
+	uint32_t sh_col = C2D_Color32(0, 0, 0, sh_alpha);
+	uint32_t a_mask = ((uint32_t)alpha) << 24;
 
-	limits_init();
-	int drawn = 0;
-	for (int i = s_cursor; i < s_count && drawn < s_draw_max; i++) {
-		DmItem *it = &s_items[i];
-		if (it->t > clock) break;
-		if (it->w < 0)
-			it->w = ui_text_width(it->text, s_scale);
-		if (it->row == 0xFF) {
-			/* 入场:挑此刻最空的一行(上一条的右边缘最靠左的那行)。
-			 * 固定轮排的话,同一时刻涌进来的一批弹幕必然首尾相叠 */
-			int best = 0;
-			float best_edge = 1e9f;
-			for (int r = 0; r < s_rows; r++) {
-				float edge = -1e9f;      /* 空行:最优 */
-				if (s_row_used[r]) {
-					float pr = (float)((clock - s_row_t[r]) / DM_LIFE);
-					edge = 400.0f - pr * (400.0f + s_row_w[r]) + s_row_w[r];
-				}
-				if (edge < best_edge) { best_edge = edge; best = r; }
-			}
-			it->row = (uint8_t)best;
-			s_row_used[best] = true;
-			s_row_t[best] = it->t;
-			s_row_w[best] = it->w;
-		}
-		float prog = (float)((clock - it->t) / DM_LIFE);
-		float x = 400.0f - prog * (400.0f + it->w);
-		if (x + it->w < 0 || x > 400) continue;
-		ui_text(x + xoff, 2.0f + it->row * s_row_h, s_scale, it->color, it->text);
-		drawn++;
+	for (int i = 0; i < DM_ACTIVE_MAX; i++) {
+		const DmActive *sl = &s_active[i];
+		if (!sl->active || !sl->parsed) continue;
+		if (sl->x > 400.0f || sl->x + sl->w < 0.0f) continue;
+
+		float px = floorf(sl->x + xoff + 0.5f);
+		float py = floorf(2.0f + (float)sl->row * s_row_h + 0.5f);
+		uint32_t fg_col = (sl->rgb & 0x00FFFFFFu) | a_mask;
+
+		/* 轻量黑色投影 + 彩色正文(z > 视频帧,不调用 ui_text_boost) */
+		C2D_DrawText(&sl->text_obj, C2D_WithColor,
+		             px + 1.0f, py + 1.0f, 0.50f, eff, eff, sh_col);
+		C2D_DrawText(&sl->text_obj, C2D_WithColor,
+		             px, py, 0.51f, eff, eff, fg_col);
 	}
-	ui_text_boost(true);
 }

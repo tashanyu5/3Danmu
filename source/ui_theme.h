@@ -33,6 +33,11 @@
 
 /* Helper: Draw rounded rectangle using citro2d primitives */
 static inline void ui_draw_round_rect(float x, float y, float w, float h, float r, float depth, u32 color) {
+	x = (float)(int)(x + (x >= 0.0f ? 0.5f : -0.5f));
+	y = (float)(int)(y + (y >= 0.0f ? 0.5f : -0.5f));
+	w = (float)(int)(w + 0.5f);
+	h = (float)(int)(h + 0.5f);
+	r = (float)(int)(r + 0.5f);
 	if (r * 2.0f > w) r = w * 0.5f;
 	if (r * 2.0f > h) r = h * 0.5f;
 	if (r <= 0.5f) {
@@ -40,8 +45,7 @@ static inline void ui_draw_round_rect(float x, float y, float w, float h, float 
 		return;
 	}
 	C2D_DrawRectSolid(x + r, y, depth, w - 2.0f * r, h, color);
-	C2D_DrawRectSolid(x, y + r, depth, r, h - 2.0f * r, color);
-	C2D_DrawRectSolid(x + w - r, y + r, depth, r, h - 2.0f * r, color);
+	C2D_DrawRectSolid(x, y + r, depth, w, h - 2.0f * r, color);
 	C2D_DrawCircleSolid(x + r, y + r, depth, r, color);
 	C2D_DrawCircleSolid(x + w - r, y + r, depth, r, color);
 	C2D_DrawCircleSolid(x + r, y + h - r, depth, r, color);

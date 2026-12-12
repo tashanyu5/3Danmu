@@ -321,7 +321,8 @@ static bool s_pref_sub = false;    /* CC 字幕开关 */
  * 发虚是明码标价的代价。 */
 static int  s_dm_size = 1;         /* 弹幕字号 0小 1中 2大(默认中) */
 static int  s_sub_size = 1;        /* 字幕字号 0小 1中 2大(默认中) */
-static int  s_dm_area = 0;         /* 弹幕覆盖范围 0全屏 1半屏 2四分之一 3八分之一 */
+static int  s_dm_area = 1;         /* 弹幕覆盖范围 0全屏 1半屏(默认) 2四分之一 3八分之一 */
+static int  s_dm_opacity = 85;     /* 弹幕透明度百分比(默认 85%) */
 
 /* ---------- 画面比例 ----------
  *
@@ -393,6 +394,8 @@ void player_prefs_init(void) {
 	if (v >= 0 && v <= 2) s_sub_size = v;
 	v = settings_get("dm_area", s_dm_area);
 	if (v >= 0 && v <= 3) s_dm_area = v;
+	v = settings_get("dm_opacity", s_dm_opacity);
+	if (v >= 0 && v <= 100) s_dm_opacity = v;
 	/* 画面比例**要存**(和 3D 相反)。3D 是逐片决定的(2D 片开着只会花屏),
 	 * 比例是「我这台机器上想怎么看」——用户把 16:9 强制上之后,
 	 * 下一个视频还得再点一次的话,这个设置就等于没有。 */
@@ -2674,6 +2677,17 @@ static void player_cleanup(Player *p) {
 }
 
 /* 内部实现;软解降级会递归调用它(此时不重置 s_disable_mvd) */
+static bool player_card_btn(float x, float y, float w, float h, const char *label,
+                            bool touched, float tx, float ty) {
+	bool hit = touched && tx >= x && tx < x + w && ty >= y && ty < y + h;
+	ui_draw_card(x, y, w, h, UI_COL_CARD, hit ? UI_COL_WHITE : UI_COL_BORDER, 0, 0.38f);
+	float tw = ui_text_width(label, UI_SHARP);
+	float th = ui_text_height(UI_SHARP);
+	ui_text_z(x + (w - tw) * 0.5f, y + (h - th) * 0.5f - 1.0f, 0.55f,
+	          UI_SHARP, UI_COL_TEXT, label);
+	return hit;
+}
+
 static int player_play_inner(const char *url, const char *title);
 
 int player_play(const char *url, const char *title) {
@@ -3011,6 +3025,7 @@ static int player_play_inner(const char *url, const char *title) {
 	dm_reset();
 	dm_set_size(s_dm_size);     /* 让模块与设置页显示一致 */
 	dm_set_area(s_dm_area);
+	dm_set_opacity(s_dm_opacity);
 	sub_set_size(s_sub_size);
 	s_pref_3d = 0;          /* 每个视频默认 2D,要 3D 手动开 */
 	ui_set_3d(false);
@@ -3205,6 +3220,7 @@ static int player_play_inner(const char *url, const char *title) {
 				p->cur_pts = target;
 				seek_latch = target;
 				seek_latch_t0 = osGetTime();
+				dm_reset();
 			}
 
 			/* 帧到点:上传纹理 */
@@ -3582,7 +3598,7 @@ static int player_play_inner(const char *url, const char *title) {
 				/* 和主设置页共用同一套列表控件:加一项只是往数组里加一行,
 				 * 不用重排布局。原来是四行两列的按钮网格,已经塞满 8 个。 */
 				enum { PS_3D, PS_SUB, PS_DMSZ, PS_SUBSZ, PS_ASPECT,
-				       PS_AREA, PS_SYNC, PS_AUTONEXT, PS_DEBUG, PS_BACK, PS_N };
+				       PS_AREA, PS_DMOP, PS_SYNC, PS_AUTONEXT, PS_DEBUG, PS_BACK, PS_N };
 				static const char *sz3[3]  = { "小", "中", "大" };
 				static const char *area4[4] = { "全屏", "1/2", "1/4", "1/8" };
 				char sub_state[64];
@@ -3605,9 +3621,13 @@ static int player_play_inner(const char *url, const char *title) {
 				rows[PS_ASPECT] = (UiRow){ "画面比例", ASPECTS[s_pref_aspect].name,
 					"自动 = 按片源原始比例。\n其余档位是**拉伸**到该比例,\n"
 					"不是裁切 —— 用来去掉上下\n黑边,或把竖屏片撑大。\n改完当场生效,并且记住。" };
+				char dm_op_str[16];
+				snprintf(dm_op_str, sizeof dm_op_str, "%d%%", s_dm_opacity);
 				rows[PS_AREA]   = (UiRow){ "弹幕范围", area4[s_dm_area],
-					"弹幕从上屏顶部往下占多少。\n不想挡脸就往小调。\n"
-					"实际剩几行由「范围 x 字号」\n共同决定。" };
+					"弹幕从上屏顶部往下占多少。\n默认 1/2 屏(约 6 条轨道),\n"
+					"不想挡脸就往小调。" };
+				rows[PS_DMOP]   = (UiRow){ "弹幕透明度", dm_op_str,
+					"调节弹幕文字的不透明度。\n默认 85%,调低可透出更多\n视频画面细节。" };
 				rows[PS_SYNC]   = (UiRow){ "软解同步", p->sync_mode ? "同步优先" : "流畅优先",
 					"解码跟不上时,在「画面连贯」\n和「音画对齐」之间取舍。\n\n"
 					"流畅优先:落后 400ms 才跳帧。\n同步优先:落后 150ms 就跳,\n"
@@ -3663,6 +3683,20 @@ static int player_play_inner(const char *url, const char *title) {
 					settings_set("dm_area", s_dm_area);
 					dm_set_area(s_dm_area);
 					break;
+				case PS_DMOP: {
+					static const int ops[5] = { 100, 85, 70, 50, 30 };
+					int next_op = 85;
+					for (int oi = 0; oi < 5; oi++) {
+						if (s_dm_opacity >= ops[oi]) {
+							next_op = ops[(oi + 1) % 5];
+							break;
+						}
+					}
+					s_dm_opacity = next_op;
+					settings_set("dm_opacity", s_dm_opacity);
+					dm_set_opacity(s_dm_opacity);
+					break;
+				}
 				case PS_SYNC:  p->sync_mode = !p->sync_mode; break;
 				case PS_AUTONEXT:
 					s_pref_auto_next_fav = !s_pref_auto_next_fav;
@@ -3688,13 +3722,17 @@ static int player_play_inner(const char *url, const char *title) {
 					static u64   ttl_t0 = 0;
 					static float ttl_w = 0.0f;
 					static size_t ttl_len = 0;
-					const float TW = 300.0f;
-					size_t tl = strlen(s_cur_title);
+					/* 顶栏:背景卡片 + 单层不重叠视频标题(左 228px) + 连播状态(右 75px+) */
+					ui_draw_card(8, 4, 304, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.36f);
+					const char *disp_title = (s_cur_title[0]) ? s_cur_title
+					                       : ((title && title[0]) ? title : "正在播放");
+					const float TW = 228.0f;
+					size_t tl = strlen(disp_title);
 					if (ttl_len != tl) {
 						ttl_len = tl;
 						ttl_off = 0.0f;
 						ttl_t0 = osGetTime();
-						ttl_w = ui_text_width(s_cur_title, UI_SHARP);
+						ttl_w = ui_text_width(disp_title, UI_SHARP);
 					}
 					if (ttl_w > TW) {
 						float span = ttl_w - TW + 12.0f;
@@ -3706,20 +3744,16 @@ static int player_play_inner(const char *url, const char *title) {
 							}
 						}
 						float off = ttl_off > span ? span : ttl_off;
-						ui_clip(10, 4, TW, ui_text_height(UI_SHARP) + 4.0f);
-						ui_text(10 - off, 4, UI_SHARP, UI_COL_TEXT, s_cur_title);
+						ui_clip(14.0f, 6.0f, TW, ui_text_height(UI_SHARP) + 2.0f);
+						ui_text_z(14.0f - off, 7.0f, 0.50f, UI_SHARP, UI_COL_WHITE, disp_title);
 						ui_unclip();
 					} else {
-						ui_text(10, 4, UI_SHARP, UI_COL_TEXT, s_cur_title);
+						ui_text_z(14.0f, 7.0f, 0.50f, UI_SHARP, UI_COL_WHITE, disp_title);
 					}
 				}
-				/* 顶栏:视频标题 + 连播状态 */
-				ui_draw_card(8, 4, 304, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.36f);
-				ui_text_clipped(14, 7, UI_SHARP, UI_COL_WHITE,
-				                (title && title[0]) ? title : "正在播放", 224);
-				ui_text(244, 7, UI_SHARP,
-				        s_pref_auto_next_fav ? UI_COL_ACCENT : UI_COL_DIM,
-				        s_pref_auto_next_fav ? "连播:开" : "连播:关");
+				ui_text_z(248, 7, 0.50f, UI_SHARP,
+				          s_pref_auto_next_fav ? UI_COL_ACCENT : UI_COL_DIM,
+				          s_pref_auto_next_fav ? "连播:开" : "连播:关");
 
 				char tbuf[80];
 				double shown_pos = dragging ? drag_pos
@@ -3770,6 +3804,7 @@ static int player_play_inner(const char *url, const char *title) {
 							p->cur_pts = drag_pos;
 							seek_latch = drag_pos;
 							seek_latch_t0 = osGetTime();
+							dm_reset();
 						}
 					}
 					double shown = dragging ? drag_pos
@@ -3798,11 +3833,10 @@ static int player_play_inner(const char *url, const char *title) {
 					}
 				}
 
-				/* 暗色圆角卡片按钮区 */
-				ui_draw_card(10, 50, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
+				/* 暗色圆角卡片按钮区（单层卡片描边，无底部阴影线） */
 				if (s_pg_n > 1) {
-					if (ui_button(10, 50, 96, 40, "选集", 0,
-					              btn_touch, tp.px, tp.py)) {
+					if (player_card_btn(10, 50, 96, 40, "选集",
+					                    btn_touch, tp.px, tp.py)) {
 						in_pages = true;
 						ui_list_reset();
 						pg_scroll = (float)s_pg_cur * 34.0f - 68.0f;
@@ -3810,16 +3844,14 @@ static int player_play_inner(const char *url, const char *title) {
 						pg_drag = pg_bardrag = false;
 						pg_moved = 0.0f;
 					}
-				} else if (ui_button(10, 50, 96, 40, "返回", 0,
-				                     btn_touch, tp.px, tp.py)) {
+				} else if (player_card_btn(10, 50, 96, 40, "返回",
+				                           btn_touch, tp.px, tp.py)) {
 					p->quit = 1; ret = 0;
 				}
-				ui_draw_card(112, 50, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
-				if (ui_button(112, 50, 96, 40, p->pause ? "播放" : "暂停",
-				              0, btn_touch, tp.px, tp.py)) do_pause = true;
-				ui_draw_card(214, 50, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
-				if (ui_button(214, 50, 96, 40, "设置", 0,
-				              btn_touch, tp.px, tp.py)) {
+				if (player_card_btn(112, 50, 96, 40, p->pause ? "播放" : "暂停",
+				                    btn_touch, tp.px, tp.py)) do_pause = true;
+				if (player_card_btn(214, 50, 96, 40, "设置",
+				                    btn_touch, tp.px, tp.py)) {
 					in_psettings = true;
 					ui_list_reset();
 				}
@@ -3838,20 +3870,17 @@ static int player_play_inner(const char *url, const char *title) {
 					ui_text(10, 146, UI_SHARP, UI_COL_ACCENT,
 					        "3D 建议切 480P 更清晰");
 
-				ui_draw_card(10, 100, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
-				if (ui_button(10, 100, 96, 40,
-				              s_pref_danmaku ? "弹幕:开" : "弹幕:关",
-				              0, btn_touch, tp.px, tp.py)) {
+				if (player_card_btn(10, 100, 96, 40,
+				                    s_pref_danmaku ? "弹幕:开" : "弹幕:关",
+				                    btn_touch, tp.px, tp.py)) {
 					s_pref_danmaku = !s_pref_danmaku;
 					settings_set("danmaku", s_pref_danmaku);
 				}
-				ui_draw_card(112, 100, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
-				if (ui_button(112, 100, 96, 40, "发弹幕",
-				              0, btn_touch, tp.px, tp.py))
+				if (player_card_btn(112, 100, 96, 40, "发弹幕",
+				                    btn_touch, tp.px, tp.py))
 					want_dm_input = true;
-				ui_draw_card(214, 100, 96, 40, UI_COL_CARD, UI_COL_BORDER, 0, 0.38f);
-				if (ui_button(214, 100, 96, 40, "评论",
-				              0, btn_touch, tp.px, tp.py)) {
+				if (player_card_btn(214, 100, 96, 40, "评论",
+				                    btn_touch, tp.px, tp.py)) {
 					in_comments = true;
 					if (s_meta_aid && comment_count() == 0 && !comment_loading())
 						comment_load_async(s_meta_aid, 1);

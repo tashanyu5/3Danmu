@@ -406,14 +406,17 @@ static void draw_menu_card(float x, float y, float w, float h, int spr,
                            const char *label, bool active,
                            bool touched, float tx, float ty, bool *out_hit) {
 	if (active) {
-		ui_draw_card(x, y, w, h, UI_COL_ACCENT, 0, UI_COL_ACCENT_D, 0.40f);
+		ui_draw_card(x, y, w, h, UI_COL_ACCENT, UI_COL_ACCENT, 0, 0.40f);
 	} else {
 		ui_draw_card(x, y, w, h, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
 	}
-	ui_draw_sprite(spr, x + 12.0f, y + (h - 16.0f) * 0.5f, 0.52f,
-	               active ? UI_COL_WHITE : UI_COL_ACCENT, 1.0f, 1.0f);
+	float lw = ui_text_width(label, UI_SHARP);
 	float th = ui_text_height(UI_SHARP);
-	ui_text_z(x + 34.0f, y + (h - th) * 0.5f - 1.0f, 0.55f, UI_SHARP,
+	float total_w = 16.0f + 6.0f + lw;
+	float sx = (float)(int)(x + (w - total_w) * 0.5f + 0.5f);
+	ui_draw_sprite(spr, sx, y + (h - 16.0f) * 0.5f, 0.52f,
+	               active ? UI_COL_WHITE : UI_COL_ACCENT, 1.0f, 1.0f);
+	ui_text_z(sx + 16.0f + 6.0f, y + (h - th) * 0.5f - 1.0f, 0.55f, UI_SHARP,
 	          active ? UI_COL_WHITE : UI_COL_TEXT, label);
 	if (touched && tx >= x && tx < x + w && ty >= y && ty < y + h)
 		*out_hit = true;
@@ -495,17 +498,17 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 		}
 	}
 
-	ui_draw_sprite(UI_SPR_KEY_A, 12.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(28.0f, 204.0f, UI_SHARP, UI_COL_DIM, "播放");
-	ui_draw_sprite(UI_SPR_KEY_Y, 68.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(84.0f, 204.0f, UI_SHARP, UI_COL_DIM, "搜索");
-	ui_draw_sprite(UI_SPR_KEY_X, 124.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(140.0f, 204.0f, UI_SHARP, UI_COL_DIM, "下一分集");
-	ui_draw_sprite(UI_SPR_KEY_L, 202.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_draw_sprite(UI_SPR_KEY_R, 217.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(233.0f, 204.0f, UI_SHARP, UI_COL_DIM, "翻页");
-	ui_draw_sprite(UI_SPR_KEY_DPAD, 272.0f, 206.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(288.0f, 204.0f, UI_SHARP, UI_COL_DIM, "频道");
+	ui_draw_sprite(UI_SPR_KEY_A, 8.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(24.0f, 203.0f, UI_SHARP, UI_COL_DIM, "播放");
+	ui_draw_sprite(UI_SPR_KEY_Y, 60.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(76.0f, 203.0f, UI_SHARP, UI_COL_DIM, "搜索");
+	ui_draw_sprite(UI_SPR_KEY_X, 112.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(128.0f, 203.0f, UI_SHARP, UI_COL_DIM, "下一分集");
+	ui_draw_sprite(UI_SPR_KEY_L, 192.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_draw_sprite(UI_SPR_KEY_R, 207.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(223.0f, 203.0f, UI_SHARP, UI_COL_DIM, "翻页");
+	ui_draw_sprite(UI_SPR_KEY_DPAD, 260.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
+	ui_text(276.0f, 203.0f, UI_SHARP, UI_COL_DIM, "频道");
 }
 
 /* ---------- 设置页 ----------

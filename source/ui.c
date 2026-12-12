@@ -81,10 +81,10 @@ static Tex3DS_SubTexture s_atlas_subs[UI_SPR_COUNT];
 static void atlas_sub_init(int id, int x, int y, int w, int h) {
 	s_atlas_subs[id].width  = (u16)w;
 	s_atlas_subs[id].height = (u16)h;
-	s_atlas_subs[id].left   = (float)x / (float)UI_ATLAS_W;
-	s_atlas_subs[id].right  = (float)(x + w) / (float)UI_ATLAS_W;
-	s_atlas_subs[id].top    = 1.0f - (float)y / (float)UI_ATLAS_H;
-	s_atlas_subs[id].bottom = 1.0f - (float)(y + h) / (float)UI_ATLAS_H;
+	s_atlas_subs[id].left   = ((float)x + 0.5f) / (float)UI_ATLAS_W;
+	s_atlas_subs[id].right  = ((float)(x + w) - 0.5f) / (float)UI_ATLAS_W;
+	s_atlas_subs[id].top    = 1.0f - ((float)y + 0.5f) / (float)UI_ATLAS_H;
+	s_atlas_subs[id].bottom = 1.0f - ((float)(y + h) - 0.5f) / (float)UI_ATLAS_H;
 }
 
 static void atlas_init(void) {
@@ -93,6 +93,7 @@ static void atlas_init(void) {
 		return;
 	C3D_TexUpload(&s_atlas_tex, s_ui_atlas_rgba4444);
 	C3D_TexSetFilter(&s_atlas_tex, GPU_NEAREST, GPU_NEAREST);
+	C3D_TexSetWrap(&s_atlas_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 	atlas_sub_init(UI_SPR_CORNER,    0,  0,  8,  8);
 	atlas_sub_init(UI_SPR_MINI_TV,  16,  0, 16, 16);
 	atlas_sub_init(UI_SPR_COMPASS,  32,  0, 16, 16);
@@ -478,6 +479,8 @@ float ui_font_scale(void) { return s_font_k; }
 float ui_font_target(void) { return s_font_k * s_font_lh; }
 
 uint32_t ui_font_gen(void) { return s_font_gen; }
+C2D_Font ui_font(void) { return s_font; }
+float ui_eff_scale(float s) { return eff_scale(s); }
 
 void ui_text(float x, float y, float scale, uint32_t color, const char *utf8) {
 	ui_text_z(x, y, 0.5f, scale, color, utf8);

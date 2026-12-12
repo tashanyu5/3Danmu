@@ -153,6 +153,8 @@ float ui_font_target(void);
 /* 字号代次:变一次加一。凡是缓存了「按当前字号量出来的像素宽度」的模块
  * (折行、截断…)都要记住它,变了就重算 */
 uint32_t ui_font_gen(void);
+C2D_Font ui_font(void);
+float ui_eff_scale(float s);
 /* 按像素宽度截断绘制(超出加 "...") */
 void ui_text_clipped(float x, float y, float scale, uint32_t color,
                      const char *utf8, float maxw);

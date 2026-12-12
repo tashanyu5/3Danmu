@@ -15,18 +15,21 @@ void dm_load_async(int64_t cid);
 /* 释放(会等待后台加载线程结束) */
 void dm_free(void);
 
-/* 播放开始/跳转时重置游标 */
+/* 播放开始/跳转时重置游标与在屏弹幕池 */
 void dm_reset(void);
 
 /* 弹幕字号:0=小 1=中 2=大(默认中) */
 void dm_set_size(int level);
 
-/* 弹幕覆盖范围(从上屏顶部往下算):0=全屏 1=1/2 2=1/4 3=1/8。
- * 只改可用行数,不改字号 —— 想「弹幕别挡脸」的人要的是这个,
- * 而不是把字缩小。 */
+/* 弹幕覆盖范围(从上屏顶部往下算):0=全屏 1=1/2(默认) 2=1/4 3=1/8。
+ * 只改可用轨道数,不改字号 */
 void dm_set_area(int level);
-/* 当前范围档位对应的可用行数(设置页显示用) */
+/* 当前范围档位对应的可用轨道数(设置页显示用) */
 int  dm_rows(void);
+
+/* 弹幕透明度(百分比 0~100,默认 85) */
+void dm_set_opacity(int pct);
+int  dm_opacity(void);
 
 /* 自己刚发的弹幕:立即在本地显示(高亮色) */
 void dm_add_local(const char *text, double t);
