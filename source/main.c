@@ -406,7 +406,8 @@ static void draw_menu_card(float x, float y, float w, float h, int spr,
                            const char *label, bool active,
                            bool touched, float tx, float ty, bool *out_hit) {
 	if (active) {
-		ui_draw_card(x, y, w, h, UI_COL_ACCENT, UI_COL_ACCENT, 0, 0.40f);
+		/* 粉底选中卡片使用单层纯色圆角填充,确保无底部深色缝隙 */
+		ui_draw_card(x, y, w, h, UI_COL_ACCENT, 0, 0, 0.40f);
 	} else {
 		ui_draw_card(x, y, w, h, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
 	}
@@ -415,7 +416,7 @@ static void draw_menu_card(float x, float y, float w, float h, int spr,
 	float total_w = 16.0f + 6.0f + lw;
 	float sx = (float)(int)(x + (w - total_w) * 0.5f + 0.5f);
 	ui_draw_sprite(spr, sx, y + (h - 16.0f) * 0.5f, 0.52f,
-	               active ? UI_COL_WHITE : UI_COL_ACCENT, 1.0f, 1.0f);
+	               UI_COL_WHITE, 1.0f, 1.0f);
 	ui_text_z(sx + 16.0f + 6.0f, y + (h - th) * 0.5f - 1.0f, 0.55f, UI_SHARP,
 	          active ? UI_COL_WHITE : UI_COL_TEXT, label);
 	if (touched && tx >= x && tx < x + w && ty >= y && ty < y + h)
@@ -425,12 +426,12 @@ static void draw_menu_card(float x, float y, float w, float h, int spr,
 static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act) {
 	ui_begin_bottom();
 
-	/* 顶栏:小电视图标 + 未配置提醒/登录状态 + 圆角[刷新]按钮 */
-	ui_draw_sprite(UI_SPR_MINI_TV, 10.0f, 6.0f, 0.50f, 0, 1.0f, 1.0f);
+	/* 顶栏:20x18 粉色小电视 + 未配置提醒/登录状态 + [刷新图标+刷新]圆角按钮 */
+	ui_draw_sprite(UI_SPR_TOP_TV, 10.0f, 7.0f, 0.50f, 0, 1.0f, 1.0f);
 	if (!net_has_relay()) {
-		ui_text_clipped(30.0f, 5.0f, UI_SHARP, UI_COL_ACCENT,
-		                "未配置中转服务器（点击设置）", 222.0f);
-		if (touched && tx >= 8.0f && tx < 252.0f && ty >= 2.0f && ty < 26.0f)
+		ui_text_clipped(35.0f, 8.0f, UI_SHARP, UI_COL_ACCENT,
+		                "未配置中转服务器（点击设置）", 214.0f);
+		if (touched && tx >= 8.0f && tx < 250.0f && ty >= 2.0f && ty < 26.0f)
 			act->relay = true;
 	} else {
 		char login_buf[96];
@@ -439,47 +440,53 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 			snprintf(login_buf, sizeof(login_buf), "已登录: %s", uname ? uname : "中转就绪");
 		else
 			snprintf(login_buf, sizeof(login_buf), "未登录(点此扫码)");
-		ui_text_clipped(30.0f, 5.0f, UI_SHARP,
+		ui_text_clipped(35.0f, 8.0f, UI_SHARP,
 		                bili_logged_in() ? UI_COL_TEXT : UI_COL_ACCENT,
-		                login_buf, 222.0f);
-		if (touched && tx >= 8.0f && tx < 252.0f && ty >= 2.0f && ty < 26.0f)
+		                login_buf, 214.0f);
+		if (touched && tx >= 8.0f && tx < 250.0f && ty >= 2.0f && ty < 26.0f)
 			act->login = true;
 	}
 
-	ui_draw_card(258.0f, 4.0f, 52.0f, 20.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
+	ui_draw_card(254.0f, 4.0f, 56.0f, 20.0f, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
 	{
 		float rw = ui_text_width("刷新", UI_SHARP);
-		ui_text_z(258.0f + (52.0f - rw) * 0.5f, 5.0f, 0.55f, UI_SHARP, UI_COL_TEXT, "刷新");
+		float th = ui_text_height(UI_SHARP);
+		float tot = 14.0f + 4.0f + rw;
+		float rx = 254.0f + (56.0f - tot) * 0.5f;
+		ui_draw_sprite(UI_SPR_REFRESH, rx, 4.0f + (20.0f - 14.0f) * 0.5f,
+		               0.52f, UI_COL_WHITE, 14.0f / 16.0f, 14.0f / 16.0f);
+		ui_text_z(rx + 14.0f + 4.0f, 4.0f + (20.0f - th) * 0.5f - 1.0f,
+		          0.55f, UI_SHARP, UI_COL_TEXT, "刷新");
 	}
-	if (touched && tx >= 258.0f && tx < 310.0f && ty >= 4.0f && ty < 24.0f)
+	if (touched && tx >= 254.0f && tx < 310.0f && ty >= 4.0f && ty < 24.0f)
 		act->refresh = true;
 
 	/* 中部 2x3 暗色圆角网格卡片 */
 	int hl = (s_hl_mode >= 0) ? s_hl_mode : (int)s_mode;
 	bool hit = false;
 
-	draw_menu_card(10.0f, 32.0f, 145.0f, 44.0f, UI_SPR_COMPASS, "推荐",
+	draw_menu_card(10.0f, 32.0f, 145.0f, 44.0f, UI_SPR_CAT_RCMD, "推荐",
 	               hl == MODE_RECOMMEND, touched, tx, ty, &hit);
 	if (hit) { act->recommend = true; s_hl_mode = MODE_RECOMMEND; hit = false; }
 
-	draw_menu_card(165.0f, 32.0f, 145.0f, 44.0f, UI_SPR_FLAME, "热门",
+	draw_menu_card(165.0f, 32.0f, 145.0f, 44.0f, UI_SPR_CAT_HOT, "热门",
 	               hl == MODE_POPULAR, touched, tx, ty, &hit);
 	if (hit) { act->popular = true; s_hl_mode = MODE_POPULAR; hit = false; }
 
-	draw_menu_card(10.0f, 82.0f, 145.0f, 44.0f, UI_SPR_CLOCK, "历史",
+	draw_menu_card(10.0f, 82.0f, 145.0f, 44.0f, UI_SPR_CAT_HIST, "历史",
 	               hl == MODE_HISTORY, touched, tx, ty, &hit);
 	if (hit) { act->hist = true; s_hl_mode = MODE_HISTORY; hit = false; }
 
-	draw_menu_card(165.0f, 82.0f, 145.0f, 44.0f, UI_SPR_STAR,
+	draw_menu_card(165.0f, 82.0f, 145.0f, 44.0f, UI_SPR_CAT_FAV,
 	               s_mode == MODE_FAV ? "切换收藏夹" : "收藏",
 	               hl == MODE_FAV, touched, tx, ty, &hit);
 	if (hit) { act->fav = true; s_hl_mode = MODE_FAV; hit = false; }
 
-	draw_menu_card(10.0f, 132.0f, 145.0f, 44.0f, UI_SPR_GEAR, "设置",
+	draw_menu_card(10.0f, 132.0f, 145.0f, 44.0f, UI_SPR_CAT_SET, "设置",
 	               false, touched, tx, ty, &hit);
 	if (hit) { act->settings = true; hit = false; }
 
-	draw_menu_card(165.0f, 132.0f, 145.0f, 44.0f, UI_SPR_BOOKMARK, "稍后再看",
+	draw_menu_card(165.0f, 132.0f, 145.0f, 44.0f, UI_SPR_CAT_LATER, "稍后再看",
 	               hl == MODE_TOVIEW, touched, tx, ty, &hit);
 	if (hit) { act->toview = true; s_hl_mode = MODE_TOVIEW; hit = false; }
 
@@ -498,17 +505,29 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 		}
 	}
 
-	ui_draw_sprite(UI_SPR_KEY_A, 8.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(24.0f, 203.0f, UI_SHARP, UI_COL_DIM, "播放");
-	ui_draw_sprite(UI_SPR_KEY_Y, 60.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(76.0f, 203.0f, UI_SHARP, UI_COL_DIM, "搜索");
-	ui_draw_sprite(UI_SPR_KEY_X, 112.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(128.0f, 203.0f, UI_SHARP, UI_COL_DIM, "下一分集");
-	ui_draw_sprite(UI_SPR_KEY_L, 192.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_draw_sprite(UI_SPR_KEY_R, 207.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(223.0f, 203.0f, UI_SHARP, UI_COL_DIM, "翻页");
-	ui_draw_sprite(UI_SPR_KEY_DPAD, 260.0f, 205.0f, 0.55f, 0, 1.0f, 1.0f);
-	ui_text(276.0f, 203.0f, UI_SHARP, UI_COL_DIM, "频道");
+	{
+		static const struct { int spr; float w; const char *txt; } hints[5] = {
+			{ UI_SPR_KEY_A,    15.0f, "播放" },
+			{ UI_SPR_KEY_Y,    15.0f, "搜索" },
+			{ UI_SPR_KEY_X,    15.0f, "下一分集" },
+			{ UI_SPR_KEY_LR,   34.0f, "翻页" },
+			{ UI_SPR_KEY_DPAD, 15.0f, "换频道" },
+		};
+		float widths[5];
+		float sum_w = 0.0f;
+		for (int hi = 0; hi < 5; hi++) {
+			widths[hi] = hints[hi].w + 3.0f + ui_text_width(hints[hi].txt, UI_SHARP);
+			sum_w += widths[hi];
+		}
+		float gap = (304.0f - sum_w) / 4.0f;
+		if (gap < 2.0f) gap = 2.0f;
+		float bx = 8.0f;
+		for (int hi = 0; hi < 5; hi++) {
+			ui_draw_sprite(hints[hi].spr, bx, 205.0f, 0.55f, 0, 1.0f, 1.0f);
+			ui_text(bx + hints[hi].w + 3.0f, 203.0f, UI_SHARP, UI_COL_DIM, hints[hi].txt);
+			bx += widths[hi] + gap;
+		}
+	}
 }
 
 /* ---------- 设置页 ----------
@@ -635,7 +654,7 @@ static void run_boot_splash(u64 duration_ms) {
 
 		ui_begin_bottom();
 		ui_theme_draw_card(20.0f, 64.0f, 280.0f, 112.0f, 0.40f, true);
-		ui_draw_sprite(UI_SPR_MINI_TV, 148.0f, 78.0f, 0.55f, 0, 1.0f, 1.0f);
+		ui_draw_sprite(UI_SPR_TOP_TV, 146.0f, 77.0f, 0.55f, 0, 1.0f, 1.0f);
 		{
 			const char *t1 = "BiliCTR " APP_VERSION;
 			float w1 = ui_text_width(t1, UI_SHARP);

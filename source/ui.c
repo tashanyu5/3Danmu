@@ -94,22 +94,21 @@ static void atlas_init(void) {
 	C3D_TexUpload(&s_atlas_tex, s_ui_atlas_rgba4444);
 	C3D_TexSetFilter(&s_atlas_tex, GPU_NEAREST, GPU_NEAREST);
 	C3D_TexSetWrap(&s_atlas_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-	atlas_sub_init(UI_SPR_CORNER,    0,  0,  8,  8);
-	atlas_sub_init(UI_SPR_MINI_TV,  16,  0, 16, 16);
-	atlas_sub_init(UI_SPR_COMPASS,  32,  0, 16, 16);
-	atlas_sub_init(UI_SPR_FLAME,    48,  0, 16, 16);
-	atlas_sub_init(UI_SPR_CLOCK,    64,  0, 16, 16);
-	atlas_sub_init(UI_SPR_STAR,     80,  0, 16, 16);
-	atlas_sub_init(UI_SPR_GEAR,     96,  0, 16, 16);
-	atlas_sub_init(UI_SPR_BOOKMARK,112,  0, 16, 16);
-	atlas_sub_init(UI_SPR_KEY_A,     0, 16, 14, 14);
-	atlas_sub_init(UI_SPR_KEY_Y,    16, 16, 14, 14);
-	atlas_sub_init(UI_SPR_KEY_X,    32, 16, 14, 14);
-	atlas_sub_init(UI_SPR_KEY_L,    48, 16, 14, 14);
-	atlas_sub_init(UI_SPR_KEY_R,    64, 16, 14, 14);
-	atlas_sub_init(UI_SPR_KEY_DPAD, 80, 16, 14, 14);
-	atlas_sub_init(UI_SPR_SEEK_NORM, 0, 32, 18, 16);
-	atlas_sub_init(UI_SPR_SEEK_ACT, 18, 32, 18, 16);
+	atlas_sub_init(UI_SPR_TOP_TV,     2,  2, 20, 18);
+	atlas_sub_init(UI_SPR_REFRESH,   26,  3, 16, 16);
+	atlas_sub_init(UI_SPR_CAT_RCMD,   2, 28, 16, 16);
+	atlas_sub_init(UI_SPR_CAT_HOT,   22, 28, 16, 16);
+	atlas_sub_init(UI_SPR_CAT_HIST,  42, 28, 16, 16);
+	atlas_sub_init(UI_SPR_CAT_FAV,   62, 28, 16, 16);
+	atlas_sub_init(UI_SPR_CAT_SET,   82, 28, 16, 16);
+	atlas_sub_init(UI_SPR_CAT_LATER,102, 28, 16, 16);
+	atlas_sub_init(UI_SPR_KEY_A,      2, 54, 15, 15);
+	atlas_sub_init(UI_SPR_KEY_Y,     21, 54, 15, 15);
+	atlas_sub_init(UI_SPR_KEY_X,     40, 54, 15, 15);
+	atlas_sub_init(UI_SPR_KEY_LR,    59, 54, 34, 15);
+	atlas_sub_init(UI_SPR_KEY_DPAD,  97, 54, 15, 15);
+	atlas_sub_init(UI_SPR_SEEK_NORM,  2, 80, 18, 16);
+	atlas_sub_init(UI_SPR_SEEK_ACT,  24, 80, 18, 16);
 	s_atlas_ok = true;
 }
 
